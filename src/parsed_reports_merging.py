@@ -430,6 +430,6 @@ class PageTextPreparation:
                 document_text += f"\n\n---\n\n# Page {page['page']}\n\n"
                 document_text += page['text']
             
-            report_name = report_data['metainfo']['sha1_name']
+            report_name = report_data.get('metainfo', {}).get('sha1_name') or report_path.stem
             with open(output_dir / f"{report_name}.md", "w", encoding="utf-8") as f:
                 f.write(document_text)

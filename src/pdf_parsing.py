@@ -52,7 +52,12 @@ class PDFParser:
 
     @staticmethod
     def _parse_csv_metadata(csv_path: Path) -> dict:
-        """Parse CSV file and create a lookup dictionary with sha1 as key."""
+        """Parse CSV file and create a lookup keyed by PDF filename stem (extension removed).
+
+        subset.csv columns: sha1, file_name, company_name.
+        file_name may or may not include the ".pdf" suffix, so we strip the extension
+        before using it as the key, matching the way documents are named on disk.
+        """
         import csv
         metadata_lookup = {}
         
@@ -60,9 +65,14 @@ class PDFParser:
             reader = csv.DictReader(csvfile)
             for row in reader:
                 # Handle both old and new CSV formats for company name
-                company_name = row.get('company_name', row.get('name', '')).strip('"')
-                metadata_lookup[row['sha1']] = {
-                    'company_name': company_name
+                company_name = (row.get('company_name') or row.get('name') or '').strip().strip('"')
+                file_name = (row.get('file_name') or '').strip().strip('"')
+                stem = os.path.splitext(file_name)[0].strip()
+                if not stem:
+                    continue
+                metadata_lookup[stem] = {
+                    'sha1': (row.get('sha1') or '').strip(),
+                    'company_name': company_name,
                 }
         return metadata_lookup
 
@@ -265,11 +275,17 @@ class JsonReportProcessor:
     
     def assemble_metainfo(self, data):
         metainfo = {}
-        if 'sha1' in data['origin']:
-            metainfo['sha1'] = data['origin']['sha1']
-        if self.metadata_lookup and metainfo.get('sha1') in self.metadata_lookup:
-            csv_meta = self.metadata_lookup[metainfo['sha1']]
-            metainfo['company_name'] = csv_meta['company_name']
+        # 通过文件名（去扩展名）匹配 subset.csv，补全 sha1 / company_name / sha1_name。
+        # docling 的 origin 里只有 filename/mimetype/binary_hash，没有 sha1，旧逻辑永远匹配不上。
+        origin = data.get('origin') or {}
+        file_name = origin.get('filename') or data.get('name') or ''
+        stem = os.path.splitext(file_name)[0].strip()
+        if stem:
+            metainfo['sha1_name'] = stem
+        if self.metadata_lookup and stem in self.metadata_lookup:
+            csv_meta = self.metadata_lookup[stem]
+            metainfo['sha1'] = csv_meta.get('sha1', '')
+            metainfo['company_name'] = csv_meta.get('company_name', '')
         return metainfo
 
     def process_table(self, table_data):

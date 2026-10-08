@@ -2,6 +2,7 @@ import io
 import os
 import time
 import zipfile
+from pathlib import Path
 from urllib.parse import quote
 
 import requests
@@ -15,6 +16,8 @@ api_key = os.getenv('MINERU_API_KEY', '')
 OSS_PDF_PREFIX = 'https://vl-image.oss-cn-shanghai.aliyuncs.com/pdf/'
 # MinerU 精准解析单次最多 200 页
 MAX_PAGES_PER_TASK = 200
+# MinerU 产物统一落盘目录（{task_id}.zip + 同名解压目录），避免污染项目根目录
+MINERU_OUTPUT_DIR = Path(__file__).resolve().parent.parent / 'data' / 'stock_data' / 'mineru_outputs'
 
 
 def _auth_header():
@@ -84,7 +87,8 @@ def get_result(task_id):
         if state == 'done':
             full_zip_url = result.get('full_zip_url')
             if full_zip_url:
-                local_filename = f'{task_id}.zip'
+                MINERU_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+                local_filename = MINERU_OUTPUT_DIR / f'{task_id}.zip'
                 print(f'开始下载: {full_zip_url}')
                 r = requests.get(full_zip_url, stream=True)
                 with open(local_filename, 'wb') as f:
@@ -106,8 +110,12 @@ def unzip_file(zip_path, extract_dir=None):
     :param zip_path: zip文件路径
     :param extract_dir: 解压目标文件夹，默认为zip同名目录
     """
+    zip_path = Path(zip_path)
     if extract_dir is None:
-        extract_dir = zip_path.rstrip('.zip')
+        # 去掉 .zip 后缀即为解压目录（原 rstrip('.zip') 会误删结尾的 .zip 字符）
+        extract_dir = zip_path.with_suffix('')
+    extract_dir = Path(extract_dir)
+    extract_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path, 'r') as zip_ref:
         zip_ref.extractall(extract_dir)
     print(f'已解压到: {extract_dir}')
@@ -132,12 +140,12 @@ def parse_pdf(file_name):
         extract_dir = get_result(task_id)
         if not extract_dir:
             raise RuntimeError(f'页范围 {page_ranges} 解析失败')
-        md_path = os.path.join(extract_dir, 'full.md')
+        md_path = Path(extract_dir) / 'full.md'
         with open(md_path, 'r', encoding='utf-8') as f:
             md_parts.append(f.read())
         last_extract_dir = extract_dir
 
-    merged_path = os.path.join(last_extract_dir, 'full.md')
+    merged_path = Path(last_extract_dir) / 'full.md'
     with open(merged_path, 'w', encoding='utf-8') as f:
         f.write('\n\n'.join(md_parts))
     return merged_path

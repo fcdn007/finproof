@@ -179,3 +179,5 @@ data/stock_data/databases/
 dummy_report.json
 # pdf_parsing 默认输出目录
 parsed_pdfs/
+# MinerU 云端解析产物（pdf_mineru.py 下载的 task_id.zip + 解压目录）
+data/stock_data/mineru_outputs/

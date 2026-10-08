@@ -26,7 +26,9 @@ class QuestionsProcessor:
         parallel_requests: int = 10,
         api_provider: str = "dashscope", # openai
         answering_model: str = "qwen-turbo", # gpt-4o-2024-08-06
-        full_context: bool = False
+        full_context: bool = False,
+        use_bm25_db: bool = False,
+        bm25_db_dir: Optional[Union[str, Path]] = None
     ):
         # 初始化问题处理器，配置检索、模型、并发等参数
         self.questions = self._load_questions(questions_file_path)
@@ -44,6 +46,8 @@ class QuestionsProcessor:
         self.api_provider = api_provider
         self.openai_processor = APIProcessor(provider=api_provider)
         self.full_context = full_context
+        self.use_bm25_db = use_bm25_db
+        self.bm25_db_dir = Path(bm25_db_dir) if bm25_db_dir else None
 
         self.answer_details = []
         self.detail_counter = 0
@@ -64,35 +68,30 @@ class QuestionsProcessor:
         context_parts = []
         for result in retrieval_results:
             text = result['text']
+            page = result.get('page')
             lines = result.get('lines')
-            if lines:
+            if page is not None:
+                # page 为真实 PDF 页码（markdown 路径经 '# Page N' 标记解析得到），优先展示
+                context_parts.append(f'Text retrieved from page {page}:\n"""\n{text}\n"""')
+            elif lines:
                 context_parts.append(f'Text retrieved from lines {lines[0]}-{lines[1]}:\n"""\n{text}\n"""')
             else:
-                context_parts.append(f'Text retrieved from page {result["page"]}:\n"""\n{text}\n"""')
+                context_parts.append(f'Text retrieved from:\n"""\n{text}\n"""')
             
         return "\n\n---\n\n".join(context_parts)
 
-    def _extract_references(self, pages_list: list, company_name: str) -> list:
-        # 根据公司名和页码列表，提取引用信息
-        if self.subset_path is None:
-            raise ValueError("subset_path is required for new challenge pipeline when processing references.")
-        # 优先尝试 utf-8，失败则尝试 gbk
-        try:
-            self.companies_df = pd.read_csv(self.subset_path, encoding='utf-8')
-        except UnicodeDecodeError:
-            print('警告：subset.csv 不是 utf-8 编码，自动尝试 gbk 编码...')
-            self.companies_df = pd.read_csv(self.subset_path, encoding='gbk')
-
-        # Find the company's SHA1 from the subset CSV
-        matching_rows = self.companies_df[self.companies_df['company_name'] == company_name]
-        if matching_rows.empty:
-            company_sha1 = ""
-        else:
-            company_sha1 = matching_rows.iloc[0]['sha1']
+    def _extract_references(self, pages_list: list, retrieval_results: list) -> list:
+        # 根据检索结果，把每个页码映射到它来源报告的 sha1（多 sha1 映射）
+        page_to_sha1 = {}
+        for result in retrieval_results:
+            page = result.get("page")
+            sha1 = result.get("sha1", "")
+            if page is not None and page not in page_to_sha1:
+                page_to_sha1[page] = sha1
 
         refs = []
         for page in pages_list:
-            refs.append({"pdf_sha1": company_sha1, "page_index": page})
+            refs.append({"pdf_sha1": page_to_sha1.get(page, ""), "page_index": page})
         return refs
 
     def _validate_page_references(self, claimed_pages: list, retrieval_results: list, min_pages: int = 2, max_pages: int = 8) -> list:
@@ -132,10 +131,13 @@ class QuestionsProcessor:
     def get_answer_for_company(self, company_name: str, question: str, schema: str) -> dict:
         # 针对单个公司，检索上下文并调用LLM生成答案
         t0 = time.time()
-        if self.llm_reranking:
+        if self.llm_reranking or self.use_bm25_db:
             retriever = HybridRetriever(
                 vector_db_dir=self.vector_db_dir,
-                documents_dir=self.documents_dir
+                documents_dir=self.documents_dir,
+                bm25_db_dir=self.bm25_db_dir,
+                use_bm25_db=self.use_bm25_db,
+                llm_reranking=self.llm_reranking
             )
         else:
             retriever = VectorRetriever(
@@ -178,7 +180,7 @@ class QuestionsProcessor:
             answer_dict["relevant_pages"] = validated_pages
             page_to_lines = {result["page"]: result.get("lines") for result in retrieval_results}
             answer_dict["relevant_lines"] = [page_to_lines.get(page) for page in validated_pages]
-            answer_dict["references"] = self._extract_references(validated_pages, company_name)
+            answer_dict["references"] = self._extract_references(validated_pages, retrieval_results)
         print(f"[计时] [get_answer_for_company] 总耗时: {t6-t0:.2f} 秒")
         return answer_dict
 

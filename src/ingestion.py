@@ -1,7 +1,7 @@
 import os
 import json
 import pickle
-from typing import List, Union
+from typing import List, Union, Dict
 from pathlib import Path
 from tqdm import tqdm
 import hashlib
@@ -9,11 +9,57 @@ import hashlib
 from dotenv import load_dotenv
 from openai import OpenAI
 from rank_bm25 import BM25Okapi
+from src.tokenization import tokenize_for_bm25
 import faiss
 import numpy as np
 from tenacity import retry, wait_fixed, stop_after_attempt
 import dashscope
 from dashscope import TextEmbedding
+
+
+def _load_reports(all_reports_dir: Path) -> List[dict]:
+    """加载目录下所有分块报告 JSON，按文件名排序保证顺序稳定。"""
+    reports = []
+    for path in sorted(all_reports_dir.glob("*.json")):
+        with open(path, 'r', encoding='utf-8') as f:
+            reports.append(json.load(f))
+    return reports
+
+
+def _group_reports_by_company(reports: List[dict]) -> Dict[str, List[dict]]:
+    """把分块报告按 company_name 分组，一家公司一组。"""
+    grouped: Dict[str, List[dict]] = {}
+    for report in reports:
+        company = report.get("metainfo", {}).get("company_name", "")
+        if not company:
+            continue
+        grouped.setdefault(company, []).append(report)
+    # 组内按 sha1 排序，保证合并后的分块顺序稳定
+    for company in grouped:
+        grouped[company].sort(key=lambda r: r.get("metainfo", {}).get("sha1", ""))
+    return grouped
+
+
+def _merge_company_chunks(reports: List[dict]) -> List[dict]:
+    """把一家公司的所有报告分块合并，每个分块标注来源 sha1/file_name。"""
+    merged = []
+    for report in reports:
+        metainfo = report.get("metainfo", {})
+        sha1 = metainfo.get("sha1", "")
+        file_name = metainfo.get("file_name", "")
+        for chunk in report.get("content", {}).get("chunks", []):
+            text = chunk.get("text", "")
+            if not text.strip():
+                continue
+            merged.append({
+                "sha1": sha1,
+                "file_name": file_name,
+                "page": chunk.get("page"),
+                "lines": chunk.get("lines"),
+                "text": text,
+            })
+    return merged
+
 
 # BM25Ingestor：BM25索引构建与保存工具
 class BM25Ingestor:
@@ -22,35 +68,27 @@ class BM25Ingestor:
 
     def create_bm25_index(self, chunks: List[str]) -> BM25Okapi:
         """从文本块列表创建BM25索引"""
-        tokenized_chunks = [chunk.split() for chunk in chunks]
+        tokenized_chunks = [tokenize_for_bm25(chunk) for chunk in chunks]
         return BM25Okapi(tokenized_chunks)
     
     def process_reports(self, all_reports_dir: Path, output_dir: Path):
         """
-        批量处理所有报告，生成并保存BM25索引。
-        参数：
-            all_reports_dir (Path): 存放JSON报告的目录
-            output_dir (Path): 保存BM25索引的目录
+        批量处理所有报告：按 company_name 分组，把一家公司的所有报告分块
+        合并后生成一个 BM25 索引（一家公司一个库）。
         """
         output_dir.mkdir(parents=True, exist_ok=True)
-        all_report_paths = list(all_reports_dir.glob("*.json"))
+        reports = _load_reports(all_reports_dir)
+        grouped = _group_reports_by_company(reports)
 
-        for report_path in tqdm(all_report_paths, desc="Processing reports for BM25"):
-            # 加载报告
-            with open(report_path, 'r', encoding='utf-8') as f:
-                report_data = json.load(f)
-                
-            # 提取文本块并创建BM25索引
-            text_chunks = [chunk['text'] for chunk in report_data['content']['chunks']]
+        for company, company_reports in tqdm(grouped.items(), desc="Processing companies for BM25"):
+            merged_chunks = _merge_company_chunks(company_reports)
+            text_chunks = [chunk["text"] for chunk in merged_chunks]
             bm25_index = self.create_bm25_index(text_chunks)
-            
-            # 保存BM25索引，文件名用sha1_name
-            sha1_name = report_data["metainfo"]["sha1"]
-            output_file = output_dir / f"{sha1_name}.pkl"
+            output_file = output_dir / f"{company}.pkl"
             with open(output_file, 'wb') as f:
                 pickle.dump(bm25_index, f)
-                
-        print(f"Processed {len(all_report_paths)} reports")
+
+        print(f"Processed {len(grouped)} companies from {len(reports)} reports")
 
 # VectorDBIngestor：向量库构建与保存工具
 class VectorDBIngestor:
@@ -78,7 +116,6 @@ class VectorDBIngestor:
         text_chunks = [x for x in text_chunks if x.strip()]
         if not text_chunks:
             raise ValueError("所有待嵌入文本均为空字符串！")
-        print('start embedding ================================')
         embeddings = []
         MAX_BATCH_SIZE = 25
         LOG_FILE = 'embedding_error.log'
@@ -88,17 +125,8 @@ class VectorDBIngestor:
                 model=TextEmbedding.Models.text_embedding_v1,
                 input=batch
             )
-            # print('i=',i)
-            # print('resp=',resp)
-            # with open(LOG_FILE, 'a', encoding='utf-8') as f:
-            #     f.write('i='+str(i)+'\n')
-            #     f.write('resp='+str(resp)+'\n')
             # 兼容单条和多条输入
-            #print('resp=',resp)
-            # with open(LOG_FILE, 'a', encoding='utf-8') as f:
-            #     f.write('resp='+str(resp)+'\n')
             if 'output' in resp and 'embeddings' in resp['output']:
-                print('11111111')
                 for emb in resp['output']['embeddings']:
                     if emb['embedding'] is None or len(emb['embedding']) == 0:
                         error_text = batch[emb.text_index] if hasattr(emb, 'text_index') else None
@@ -108,13 +136,11 @@ class VectorDBIngestor:
                     embeddings.append(emb['embedding'])
             elif 'output' in resp and 'embedding' in resp['output']:
                 if resp['output']['embedding'] is None or len(resp['output']['embedding']) == 0:
-                    print('22222222')
                     with open(LOG_FILE, 'a', encoding='utf-8') as f:
                         f.write("DashScope返回的embedding为空，文本内容如下：\n{}\n{}\n".format(batch[0] if batch else None, '-'*60))
                     raise RuntimeError("DashScope返回的embedding为空，文本内容已写入 {}".format(LOG_FILE))
                 embeddings.append(resp.output.embedding)
             else:
-                print('33333333')
                 raise RuntimeError(f"DashScope embedding API返回格式异常: {resp}")
         return embeddings
 
@@ -126,31 +152,30 @@ class VectorDBIngestor:
         index.add(embeddings_array)
         return index
     
-    def _process_report(self, report: dict):
-        # 针对单份报告，提取文本块并生成向量库
-        text_chunks = [chunk['text'] for chunk in report['content']['chunks']]
-        # 过滤空内容，超长内容截断到 2048 字符
-        max_len = 2048
-        text_chunks = [t[:max_len] for t in text_chunks if len(t) > 0]
-        embeddings = self._get_embeddings(text_chunks)
-        index = self._create_vector_db(embeddings)
-        return index
-
-    def process_reports(self, all_reports_dir: Path, output_dir: Path):
-        # 批量处理所有报告，生成并保存faiss向量库
-        all_report_paths = list(all_reports_dir.glob("*.json"))
+    def process_reports(self, all_reports_dir: Path, output_dir: Path, company_docs_dir: Path = None):
+        # 批量处理所有报告：按 company_name 分组，合并分块后写合并文档 + 建一个 faiss 向量库
         output_dir.mkdir(parents=True, exist_ok=True)
+        reports = _load_reports(all_reports_dir)
+        grouped = _group_reports_by_company(reports)
 
-        for report_path in tqdm(all_report_paths, desc="Processing reports for FAISS"):
-            # 加载报告
-            with open(report_path, 'r', encoding='utf-8') as f:
-                report_data = json.load(f)
-            index = self._process_report(report_data)
-            # 用 metainfo['sha1'] 作为 faiss 文件名，避免中文和特殊字符
-            sha1 = report_data["metainfo"].get("sha1", "")
-            if not sha1:
-                raise ValueError(f"分块报告 {report_path} 缺少 sha1 字段，无法保存 faiss 文件！")
-            faiss_file_path = output_dir / f"{sha1}.faiss"
-            faiss.write_index(index, str(faiss_file_path))
+        for company, company_reports in tqdm(grouped.items(), desc="Processing companies for FAISS"):
+            merged_chunks = _merge_company_chunks(company_reports)
 
-        print(f"Processed {len(all_report_paths)} reports")
+            # 写合并后的公司文档（检索时用它把 faiss index 映射回 chunk 及来源 sha1）
+            if company_docs_dir is not None:
+                company_docs_dir.mkdir(parents=True, exist_ok=True)
+                company_doc = {
+                    "metainfo": {"company_name": company},
+                    "content": {"chunks": merged_chunks},
+                }
+                doc_path = company_docs_dir / f"{company}.json"
+                with open(doc_path, 'w', encoding='utf-8') as f:
+                    json.dump(company_doc, f, ensure_ascii=False, indent=2)
+
+            # 嵌入并建 faiss（文本截断到 2048 字符，与旧逻辑一致）
+            text_chunks = [c["text"][:2048] for c in merged_chunks]
+            embeddings = self._get_embeddings(text_chunks)
+            index = self._create_vector_db(embeddings)
+            faiss.write_index(index, str(output_dir / f"{company}.faiss"))
+
+        print(f"Processed {len(grouped)} companies from {len(reports)} reports")

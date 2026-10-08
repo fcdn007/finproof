@@ -5,6 +5,7 @@ from pyprojroot import here
 import logging
 import os
 import json
+import hashlib
 import pandas as pd
 import shutil
 import time
@@ -35,6 +36,7 @@ class PipelineConfig:
         
         self.vector_db_dir = self.databases_path / "vector_dbs"
         self.documents_dir = self.databases_path / "chunked_reports"
+        self.company_documents_dir = self.databases_path / "company_documents"
         self.bm25_db_path = self.databases_path / "bm25_dbs"
 
         self.parsed_reports_dirname = "01_parsed_reports"
@@ -150,7 +152,7 @@ class Pipeline:
         shutil.move(md_path, target_path)
         print(f"已将 {md_path} 移动到 {target_path}")
 
-    def chunk_reports(self, include_serialized_tables: bool = False):
+    def chunk_reports(self):
         """
         将规整后 markdown 报告分块，便于后续向量化和检索
         """
@@ -166,12 +168,13 @@ class Pipeline:
         print(f"分割完成，结果已保存到 {self.paths.documents_dir}")
 
     def create_vector_dbs(self):
-        """从分块报告创建向量数据库"""
+        """从分块报告按公司合并，创建向量数据库（一家公司一个库）"""
         input_dir = self.paths.documents_dir
         output_dir = self.paths.vector_db_dir
+        company_docs_dir = self.paths.company_documents_dir
         
         vdb_ingestor = VectorDBIngestor()
-        vdb_ingestor.process_reports(input_dir, output_dir)
+        vdb_ingestor.process_reports(input_dir, output_dir, company_docs_dir)
         print(f"Vector databases created in {output_dir}")
     
     def create_bm25_db(self):
@@ -183,25 +186,175 @@ class Pipeline:
         bm25_ingestor.process_reports(input_dir, output_file)
         print(f"BM25 database created at {output_file}")
     
-    def parse_pdf_reports(self, parallel: bool = True, chunk_size: int = 2, max_workers: int = 10):
-        # 解析PDF报告，支持并行处理
+    def serialize_tables(self, max_workers: int = 10):
+        """对 01_parsed_reports 里的表格调用 LLM 做序列化，结果写回原 JSON 的 tables[].serialized。
+
+        使用 `use_serialized_tables=True`（preprocess_configs['ser_tab']）时，
+        PageTextPreparation 会优先拼接序列化后的表格文本，使表格块上下文自洽。
+        """
+        serializer = TableSerializer()
+        serializer.process_directory_parallel(
+            input_dir=self.paths.parsed_reports_path,
+            max_workers=max_workers
+        )
+        print(f"Tables serialized in {self.paths.parsed_reports_path}")
+
+    # ---- 增量构建：原始输入数据变化检测 ----
+
+    def _compute_input_signature(self) -> str:
+        """计算原始输入数据的指纹：subset.csv + 全部 PDF 的内容哈希。
+
+        只要 PDF 或 subset.csv 任一内容发生变化，指纹就会不同，从而触发重建。
+        按文件名排序保证多次运行结果稳定。
+        """
+        hasher = hashlib.sha256()
+        # subset.csv：提供 company_name/sha1 元数据，参与建库
+        if self.paths.subset_path.exists():
+            hasher.update(b"subset\x00")
+            hasher.update(self.paths.subset_path.read_bytes())
+            hasher.update(b"\x00")
+        # PDF 报告
+        for pdf_path in sorted(self.paths.pdf_reports_dir.glob("*.pdf")):
+            hasher.update(pdf_path.name.encode("utf-8"))
+            hasher.update(b"\x00")
+            hasher.update(pdf_path.read_bytes())
+            hasher.update(b"\x00")
+        return hasher.hexdigest()
+
+    @property
+    def _state_path(self) -> Path:
+        """状态文件路径：与数据库产物同目录（databases{suffix}），随配置后缀隔离。"""
+        return self.paths.databases_path / ".pipeline_state.json"
+
+    def _load_state(self) -> dict:
+        if not self._state_path.exists():
+            return {}
+        try:
+            return json.loads(self._state_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return {}
+
+    def _save_state(self, signature: str, stages: dict) -> None:
+        self._state_path.parent.mkdir(parents=True, exist_ok=True)
+        state = {
+            "input_signature": signature,
+            "stages": stages,
+            "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        self._state_path.write_text(
+            json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+    def _update_state(self, signature: str, stage_updates: dict) -> None:
+        """合并阶段标记到状态文件；若输入指纹已变化，旧阶段标记全部作废。"""
+        state = self._load_state()
+        stages = state.get("stages", {}) if state.get("input_signature") == signature else {}
+        stages.update(stage_updates)
+        self._save_state(signature, stages)
+
+    @staticmethod
+    def _output_exists(output_path: Path) -> bool:
+        """判断阶段产物是否存在且非空：目录至少有 1 个文件，文件 size>0。"""
+        if output_path.is_dir():
+            return any(output_path.iterdir())
+        return output_path.is_file() and output_path.stat().st_size > 0
+
+    def _stage_is_fresh(self, signature: str, stage_key: str, output_path: Path) -> bool:
+        """判断某阶段是否已是最新：输入指纹一致、该阶段已记录完成、产物非空。"""
+        state = self._load_state()
+        if state.get("input_signature") != signature:
+            return False
+        if not state.get("stages", {}).get(stage_key):
+            return False
+        return self._output_exists(output_path)
+
+    def parse_pdf_reports(self, parallel: bool = True, chunk_size: int = 2, max_workers: int = 10, force: bool = False):
+        """解析 PDF 报告（支持并行处理）。
+
+        启动时检测原始输入数据：若输入指纹未变化且解析产物已存在，则跳过解析；
+        传入 force=True 可强制重新解析。
+        """
+        signature = self._compute_input_signature()
+        if not force and self._stage_is_fresh(signature, "parsed", self.paths.parsed_reports_path):
+            print("输入数据无更新，跳过 PDF 解析（force=True 可强制重跑）。")
+            return
+
         if parallel:
             self.parse_pdf_reports_parallel(chunk_size=chunk_size, max_workers=max_workers)
+        else:
+            # 顺序解析（--sequential）：单进程逐份解析，便于调试
+            logging.basicConfig(level=logging.DEBUG)
+            pdf_parser = PDFParser(
+                output_dir=self.paths.parsed_reports_path,
+                csv_metadata_path=self.paths.subset_path
+            )
+            pdf_parser.debug_data_path = self.paths.parsed_reports_debug_path
+            input_doc_paths = list(self.paths.pdf_reports_dir.glob("*.pdf"))
+            pdf_parser.parse_and_export(input_doc_paths=input_doc_paths)
+            print(f"PDF reports parsed (sequential) and saved to {self.paths.parsed_reports_path}")
 
-    def process_parsed_reports(self):
+        # 重新解析后，下游阶段（markdown/chunk/向量）全部失效
+        self._update_state(signature, {"parsed": True, "markdown": False, "chunked": False, "vectorized": False, "bm25": False})
+
+    def export_parsed_reports_to_markdown(self):
+        """路径 A（Docling 解析）：把 01_parsed_reports/*.json 规整成 markdown，写到 03_reports_markdown。
+
+        这是 Docling 解析产物与 chunk_reports 之间的桥：chunk_reports 只读 03_reports_markdown，
+        而 parse_pdf_reports 只写 01_parsed_reports，此前缺少这一步导致数据流断裂。
+        """
+        preparation = PageTextPreparation(
+            use_serialized_tables=self.run_config.use_serialized_tables,
+            serialized_tables_instead_of_markdown=False
+        )
+        preparation.export_to_markdown(
+            reports_dir=self.paths.parsed_reports_path,
+            output_dir=self.paths.reports_markdown_path
+        )
+        print(f"Parsed reports exported to markdown in {self.paths.reports_markdown_path}")
+
+    def process_parsed_reports(self, force: bool = False):
         """
         处理已解析的PDF报告，主要流程：
-        1. 对报告进行分块
-        2. 创建向量数据库
+        1. 把解析结果（01_parsed_reports）规整为 markdown（03_reports_markdown）
+        2. 对报告进行分块
+        3. 创建向量数据库
+        4. （可选，use_bm25_db=True 时）创建 BM25 数据库
+
+        启动时检测原始输入数据：若输入指纹未变化且所需产物（markdown/chunk/向量库，以及
+        use_bm25_db=True 时的 BM25 库）均已存在，则跳过整个建库流程；传入 force=True 可强制重建。
+        注意：本方法读取 01_parsed_reports；若 PDF 有更新，请先运行 parse-pdfs 再运行本命令。
         """
+        signature = self._compute_input_signature()
+        use_bm25 = self.run_config.use_bm25_db
+        stages_fresh = (
+            self._stage_is_fresh(signature, "markdown", self.paths.reports_markdown_path)
+            and self._stage_is_fresh(signature, "chunked", self.paths.documents_dir)
+            and self._stage_is_fresh(signature, "vectorized", self.paths.vector_db_dir)
+            and self._stage_is_fresh(signature, "vectorized", self.paths.company_documents_dir)
+            and (not use_bm25 or self._stage_is_fresh(signature, "bm25", self.paths.bm25_db_path))
+        )
+        if not force and stages_fresh:
+            print("输入数据无更新，且建库产物均已存在，跳过建库流程（force=True 可强制重建）。")
+            return
+
         print("开始处理报告流程...")
+        
+        print("步骤0：解析结果规整为 markdown...")
+        self.export_parsed_reports_to_markdown()
         
         print("步骤1：报告分块...")
         self.chunk_reports()
         
         print("步骤2：创建向量数据库...")
         self.create_vector_dbs()
-        
+
+        stage_updates = {"markdown": True, "chunked": True, "vectorized": True}
+        if use_bm25:
+            print("步骤3：创建 BM25 数据库...")
+            self.create_bm25_db()
+            stage_updates["bm25"] = True
+
+        self._update_state(signature, stage_updates)
         print("报告处理流程已成功完成！")
         
     def _get_next_available_filename(self, base_path: Path) -> Path:
@@ -226,10 +379,15 @@ class Pipeline:
             counter += 1
 
     def process_questions(self):
+        # 若启用 BM25 但 BM25 库尚未构建，则先自动构建（process-questions --config max 依赖它）
+        if self.run_config.use_bm25_db and not self._output_exists(self.paths.bm25_db_path):
+            print("检测到 use_bm25_db=True 但 BM25 库不存在，自动构建 BM25 数据库...")
+            self.create_bm25_db()
+
         # 处理所有问题，生成答案文件
         processor = QuestionsProcessor(
             vector_db_dir=self.paths.vector_db_dir,
-            documents_dir=self.paths.documents_dir,
+            documents_dir=self.paths.company_documents_dir,
             questions_file_path=self.paths.questions_file_path,
             new_challenge_pipeline=True,
             subset_path=self.paths.subset_path,
@@ -240,7 +398,9 @@ class Pipeline:
             parallel_requests=self.run_config.parallel_requests,
             api_provider=self.run_config.api_provider,
             answering_model=self.run_config.answering_model,
-            full_context=self.run_config.full_context            
+            full_context=self.run_config.full_context,
+            use_bm25_db=self.run_config.use_bm25_db,
+            bm25_db_dir=self.paths.bm25_db_path
         )
         
         output_path = self._get_next_available_filename(self.paths.answers_file_path)
@@ -261,7 +421,7 @@ class Pipeline:
         print("[计时] 开始初始化 QuestionsProcessor ...")
         processor = QuestionsProcessor(
             vector_db_dir=self.paths.vector_db_dir,
-            documents_dir=self.paths.documents_dir,
+            documents_dir=self.paths.company_documents_dir,
             questions_file_path=None,  # 单问无需文件
             new_challenge_pipeline=True,
             subset_path=self.paths.subset_path,
@@ -272,7 +432,9 @@ class Pipeline:
             parallel_requests=1,
             api_provider=self.run_config.api_provider,
             answering_model=self.run_config.answering_model,
-            full_context=self.run_config.full_context
+            full_context=self.run_config.full_context,
+            use_bm25_db=self.run_config.use_bm25_db,
+            bm25_db_dir=self.paths.bm25_db_path
         )
         t1 = time.time()
         print(f"[计时] QuestionsProcessor 初始化耗时: {t1-t0:.2f} 秒")
@@ -307,9 +469,10 @@ max_config = RunConfig(
     use_serialized_tables=False,
     parent_document_retrieval=True,
     llm_reranking=True,
+    use_bm25_db=True,
     parallel_requests=4,
     submission_file=True,
-    pipeline_details="Custom pdf parsing + vDB + Router + Parent Document Retrieval + reranking + SO CoT; llm = qwen-turbo",
+    pipeline_details="Custom pdf parsing + vDB + BM25 hybrid + Router + Parent Document Retrieval + reranking + SO CoT; llm = qwen-turbo",
     answering_model="qwen-turbo",
     config_suffix="_qwen_turbo"
 )
@@ -325,28 +488,20 @@ configs = {"base": base_config,
 # 只需取消你想运行的方法的注释即可
 # 你也可以修改 run_config 以尝试不同的配置
 if __name__ == "__main__":
-    # 设置数据集根目录（此处以 test_set 为例）
+    # 设置数据集根目录
     root_path = here() / "data" / "stock_data"
-    print('root_path:', root_path)
-    #print(type(root_path))
+    print("root_path:", root_path)
+
     # 初始化主流程，使用推荐的最佳配置
     pipeline = Pipeline(root_path, run_config=max_config)
-    pipeline.parse_pdf_reports()
-    pipeline.process_parsed_reports()
-    print('4. 将pdf转化为纯markdown文本')
-    #pipeline.export_reports_to_markdown('【财报】中芯国际：中芯国际2024年年度报告.pdf') 
 
-    # 5. 将规整后报告分块，便于后续向量化，输出到 databases/chunked_reports
-    print('5. 将规整后报告分块，便于后续向量化，输出到 databases/chunked_reports')
-    pipeline.chunk_reports() 
-    
-    # 6. 从分块报告创建向量数据库，输出到 databases/vector_dbs
-    print('6. 从分块报告创建向量数据库，输出到 databases/vector_dbs')
-    pipeline.create_vector_dbs()     
-    
-    # 7. 处理问题并生成答案，具体逻辑取决于 run_config
-    # 默认questions.json
-    print('7. 处理问题并生成答案，具体逻辑取决于 run_config')
-    pipeline.process_questions() 
-    
-    print('完成')
+    # 1) 解析 PDF → 01_parsed_reports（输入无更新时自动跳过）
+    pipeline.parse_pdf_reports()
+
+    # 2) 桥接(01→markdown) + 分块 + 建向量库（输入无更新时自动跳过）
+    pipeline.process_parsed_reports()
+
+    # 3) 处理问题并生成答案，具体逻辑取决于 run_config（默认 questions.json）
+    pipeline.process_questions()
+
+    print("完成")

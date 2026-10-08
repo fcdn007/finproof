@@ -2,6 +2,7 @@ import json
 import logging
 from typing import List, Tuple, Dict, Union
 from rank_bm25 import BM25Okapi
+from src.tokenization import tokenize_for_bm25
 import pickle
 from pathlib import Path
 import faiss
@@ -38,63 +39,69 @@ class BM25Retriever:
         self.bm25_db_dir = bm25_db_dir
         self.documents_dir = documents_dir
         
-    def retrieve_by_company_name(self, company_name: str, query: str, top_n: int = 3, return_parent_pages: bool = False) -> List[Dict]:
-        # 按公司名检索相关文本块，返回BM25分数最高的top_n个块
-        document_path = None
+    def _find_matching_reports(self, company_name: str) -> List[dict]:
+        # 返回 company_name 匹配的合并文档（一家公司一个库，通常只有一份）
+        matches = []
         for path in self.documents_dir.glob("*.json"):
             with open(path, 'r', encoding='utf-8') as f:
                 doc = json.load(f)
-                if doc["metainfo"]["company_name"] == company_name:
-                    document_path = path
-                    document = doc
-                    break
-        if document_path is None:
+            if doc.get("metainfo", {}).get("company_name") == company_name:
+                matches.append(doc)
+        return matches
+
+    def retrieve_by_company_name(self, company_name: str, query: str, top_n: int = 3, return_parent_pages: bool = False) -> List[Dict]:
+        # 按公司名检索相关文本块，返回BM25分数最高的top_n个块
+        # 检索该公司名下所有报告，跨报告合并后按分数取全局 top_n
+        documents = self._find_matching_reports(company_name)
+        if not documents:
             raise ValueError(f"No report found with '{company_name}' company name.")
-        # 加载对应的BM25索引，文件名用 sha1
-        bm25_path = self.bm25_db_dir / f"{document['metainfo']['sha1']}.pkl"
-        with open(bm25_path, 'rb') as f:
-            bm25_index = pickle.load(f)
-            
-        # 获取文档内容和BM25索引
-        document = document
-        chunks = document["content"]["chunks"]
-        pages = document["content"]["pages"]
-        
-        # 计算BM25分数
-        tokenized_query = query.split()
-        scores = bm25_index.get_scores(tokenized_query)
-        
-        actual_top_n = min(top_n, len(scores))
-        top_indices = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[:actual_top_n]
-        
-        retrieval_results = []
+        tokenized_query = tokenize_for_bm25(query)
+        all_results = []
         seen_pages = set()
-        
-        for index in top_indices:
-            score = round(float(scores[index]), 4)
-            chunk = chunks[index]
-            parent_page = next(page for page in pages if page["page"] == chunk["page"])
-            
-            if return_parent_pages:
-                if parent_page["page"] not in seen_pages:
-                    seen_pages.add(parent_page["page"])
+        for document in documents:
+            company = document["metainfo"]["company_name"]
+            bm25_path = self.bm25_db_dir / f"{company}.pkl"
+            if not bm25_path.exists():
+                _log.warning(f"No BM25 index found for company ({company}), skip")
+                continue
+            with open(bm25_path, 'rb') as f:
+                bm25_index = pickle.load(f)
+            # 获取文档内容和BM25索引
+            chunks = document["content"]["chunks"]
+            # markdown 分块产物只有 content.chunks（无 content.pages），这里与 VectorRetriever 保持一致做容错
+            pages = document["content"].get("pages", [])
+            scores = bm25_index.get_scores(tokenized_query)
+            actual_top_n = min(top_n, len(scores))
+            top_indices = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[:actual_top_n]
+            for index in top_indices:
+                score = round(float(scores[index]), 4)
+                chunk = chunks[index]
+                parent_page = None
+                if pages:
+                    parent_page = next((page for page in pages if page["page"] == chunk.get("page")), None)
+                if return_parent_pages and parent_page:
+                    if parent_page["page"] not in seen_pages:
+                        seen_pages.add(parent_page["page"])
+                        result = {
+                            "distance": score,
+                            "page": parent_page["page"],
+                            "text": parent_page["text"]
+                        }
+                        all_results.append(result)
+                else:
+                    loc = chunk_location(chunk)
                     result = {
                         "distance": score,
-                        "page": parent_page["page"],
-                        "text": parent_page["text"]
+                        "page": loc["page"],
+                        "lines": loc["lines"],
+                        "text": chunk["text"],
+                        "sha1": chunk.get("sha1", ""),
+                        "file_name": chunk.get("file_name", ""),
                     }
-                    retrieval_results.append(result)
-            else:
-                loc = chunk_location(chunk)
-                result = {
-                    "distance": score,
-                    "page": loc["page"],
-                    "lines": loc["lines"],
-                    "text": chunk["text"]
-                }
-                retrieval_results.append(result)
-        
-        return retrieval_results
+                    all_results.append(result)
+        # 跨报告合并：按 BM25 分数降序，取全局 top_n
+        all_results.sort(key=lambda r: r["distance"], reverse=True)
+        return all_results[:top_n]
 
 
 
@@ -168,7 +175,7 @@ class VectorRetriever:
         return llm
 
     def _load_dbs(self):
-        # 加载所有向量库和对应文档，建立映射
+        # 加载所有向量库和对应文档（一家公司一个库），建立映射
         all_dbs = []
         all_documents_paths = list(self.documents_dir.glob('*.json'))
         for document_path in all_documents_paths:
@@ -178,14 +185,14 @@ class VectorRetriever:
             except Exception as e:
                 _log.error(f"Error loading JSON from {document_path.name}: {e}")
                 continue
-            # 用 metainfo['sha1'] 拼接 faiss 文件名
-            sha1 = document.get('metainfo', {}).get('sha1', None)
-            if not sha1:
-                _log.warning(f"No sha1 found in metainfo for document {document_path.name}")
+            # 用 metainfo['company_name'] 拼接 faiss 文件名
+            company = document.get('metainfo', {}).get('company_name', None)
+            if not company:
+                _log.warning(f"No company_name found in metainfo for document {document_path.name}")
                 continue
-            faiss_path = self.vector_db_dir / f"{sha1}.faiss"
+            faiss_path = self.vector_db_dir / f"{company}.faiss"
             if not faiss_path.exists():
-                _log.warning(f"No matching vector DB found for document {document_path.name} (sha1={sha1})")
+                _log.warning(f"No matching vector DB found for document {document_path.name} (company={company})")
                 continue
             try:
                 vector_db = faiss.read_index(str(faiss_path))
@@ -193,7 +200,7 @@ class VectorRetriever:
                 _log.error(f"Error reading vector DB for {document_path.name}: {e}")
                 continue
             report = {
-                "name": sha1,
+                "name": company,
                 "vector_db": vector_db,
                 "document": document
             }
@@ -211,66 +218,63 @@ class VectorRetriever:
         similarity_score = round(similarity_score, 4)
         return similarity_score
 
+    def _find_matching_reports(self, company_name: str) -> List[dict]:
+        # 返回 company_name 匹配的合并文档（一家公司一个库，通常只有一份）
+        matches = []
+        for report in self.all_dbs:
+            metainfo = report.get("document", {}).get("metainfo", {})
+            if metainfo.get("company_name") == company_name:
+                matches.append(report)
+        return matches
+
     def retrieve_by_company_name(self, company_name: str, query: str, llm_reranking_sample_size: int = None, top_n: int = 3, return_parent_pages: bool = False) -> List[Tuple[str, float]]:
         # 按公司名检索相关文本块，返回向量距离最近的top_n个块
-        # 直接遍历所有分段 JSON，找到 company_name 匹配的文档
-        target_report = None
-        for report in self.all_dbs:
-            document = report.get("document", {})
-            metainfo = document.get("metainfo", {})
-            # 优先 company_name 字段匹配，否则 fallback 到 sha1 包含关系
-            if metainfo.get("company_name") == company_name:
-                target_report = report
-                break
-            elif company_name in metainfo.get("file_name", ""):
-                target_report = report
-                break
-        if target_report is None:
+        # 检索该公司名下所有报告，跨报告合并后按相似度取全局 top_n
+        target_reports = self._find_matching_reports(company_name)
+        if not target_reports:
             _log.error(f"No report found with '{company_name}' company name.")
             raise ValueError(f"No report found with '{company_name}' company name.")
-        # 取 sha1，直接查找 faiss 文件（不再用 sha1_name，也不做 md5 编码）
-        sha1 = target_report["document"]["metainfo"].get("sha1")
-        if not sha1:
-            raise ValueError(f"No sha1 found in metainfo for company '{company_name}'")
-        faiss_path = self.vector_db_dir / f"{sha1}.faiss"
-        if not faiss_path.exists():
-            raise ValueError(f"No vector DB found for '{company_name}' (sha1: {sha1})")
-        document = target_report["document"]
-        vector_db = target_report["vector_db"]
-        chunks = document["content"]["chunks"]
-        pages = document["content"].get("pages", [])
-        actual_top_n = min(top_n, len(chunks))
         # 获取 query 的 embedding，支持 openai/dashscope
         embedding = self._get_embedding(query)
         embedding_array = np.array(embedding, dtype=np.float32).reshape(1, -1)
-        distances, indices = vector_db.search(x=embedding_array, k=actual_top_n)
-        retrieval_results = []
+        all_results = []
         seen_pages = set()
-        for distance, index in zip(distances[0], indices[0]):
-            distance = round(float(distance), 4)
-            chunk = chunks[index]
-            parent_page = None
-            if pages:
-                parent_page = next((page for page in pages if page["page"] == chunk.get("page")), None)
-            if return_parent_pages and parent_page:
-                if parent_page["page"] not in seen_pages:
-                    seen_pages.add(parent_page["page"])
+        for report in target_reports:
+            document = report["document"]
+            vector_db = report["vector_db"]
+            chunks = document["content"]["chunks"]
+            pages = document["content"].get("pages", [])
+            actual_top_n = min(top_n, len(chunks))
+            distances, indices = vector_db.search(x=embedding_array, k=actual_top_n)
+            for distance, index in zip(distances[0], indices[0]):
+                distance = round(float(distance), 4)
+                chunk = chunks[index]
+                parent_page = None
+                if pages:
+                    parent_page = next((page for page in pages if page["page"] == chunk.get("page")), None)
+                if return_parent_pages and parent_page:
+                    if parent_page["page"] not in seen_pages:
+                        seen_pages.add(parent_page["page"])
+                        result = {
+                            "distance": distance,
+                            "page": parent_page["page"],
+                            "text": parent_page["text"]
+                        }
+                        all_results.append(result)
+                else:
+                    loc = chunk_location(chunk)
                     result = {
                         "distance": distance,
-                        "page": parent_page["page"],
-                        "text": parent_page["text"]
+                        "page": loc["page"],
+                        "lines": loc["lines"],
+                        "text": chunk["text"],
+                        "sha1": chunk.get("sha1", ""),
+                        "file_name": chunk.get("file_name", ""),
                     }
-                    retrieval_results.append(result)
-            else:
-                loc = chunk_location(chunk)
-                result = {
-                    "distance": distance,
-                    "page": loc["page"],
-                    "lines": loc["lines"],
-                    "text": chunk["text"]
-                }
-                retrieval_results.append(result)
-        return retrieval_results
+                    all_results.append(result)
+        # 跨报告合并：按相似度（内积越大越相似）降序，取全局 top_n
+        all_results.sort(key=lambda r: r["distance"], reverse=True)
+        return all_results[:top_n]
 
     def retrieve_all(self, company_name: str) -> List[Dict]:
         # 检索公司所有文本块，返回全部内容
@@ -304,10 +308,54 @@ class VectorRetriever:
 
 
 class HybridRetriever:
-    def __init__(self, vector_db_dir: Path, documents_dir: Path):
+    def __init__(
+        self,
+        vector_db_dir: Path,
+        documents_dir: Path,
+        bm25_db_dir: Path = None,
+        use_bm25_db: bool = False,
+        llm_reranking: bool = True,
+    ):
+        # 混合检索器：向量检索（可选 +BM25 检索融合）+ 可选 LLM 重排
         self.vector_retriever = VectorRetriever(vector_db_dir, documents_dir)
-        self.reranker = LLMReranker()
-        
+        self.use_bm25_db = use_bm25_db
+        self.llm_reranking = llm_reranking
+        if use_bm25_db:
+            if bm25_db_dir is None:
+                raise ValueError("use_bm25_db=True 时必须提供 bm25_db_dir")
+            self.bm25_retriever = BM25Retriever(bm25_db_dir, documents_dir)
+        self.reranker = LLMReranker() if llm_reranking else None
+
+    @staticmethod
+    def _rrf_fuse(*result_lists: List[List[Dict]], k: int = 60, top_n: int = None) -> List[Dict]:
+        """多路检索结果倒数排名融合（Reciprocal Rank Fusion）。
+
+        融合后每个文档的 distance 被归一化到 (0,1]，作为「相似度」供后续 LLM 重排使用。
+        """
+        scores: Dict[tuple, float] = {}
+        docs: Dict[tuple, Dict] = {}
+        for results in result_lists:
+            for rank, doc in enumerate(results):
+                key = (doc.get("page"), tuple(doc.get("lines") or []), doc.get("text", ""))
+                scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank + 1)
+                docs[key] = doc
+        if not scores:
+            return []
+        max_score = max(scores.values())
+        fused = []
+        for key, rrf_score in scores.items():
+            merged = dict(docs[key])
+            merged["distance"] = round(rrf_score / max_score, 4)
+            fused.append(merged)
+        fused.sort(key=lambda d: d["distance"], reverse=True)
+        if top_n is not None:
+            fused = fused[:top_n]
+        return fused
+
+    def retrieve_all(self, company_name: str) -> List[Dict]:
+        # full_context 模式：返回公司全部页面，不做混合检索/重排
+        return self.vector_retriever.retrieve_all(company_name)
+
     def retrieve_by_company_name(
         self, 
         company_name: str, 
@@ -320,7 +368,7 @@ class HybridRetriever:
     ) -> List[Dict]:
         """
         使用混合检索方法进行检索和重排。
-        
+
         参数：
             company_name: 需要检索的公司名称
             query: 检索查询语句
@@ -329,7 +377,7 @@ class HybridRetriever:
             top_n: 最终返回的重排结果数量
             llm_weight: LLM分数权重（0-1）
             return_parent_pages: 是否返回完整页面（而非分块）
-        
+
         返回：
             经过重排的文档字典列表，包含分数
         """
@@ -344,15 +392,36 @@ class HybridRetriever:
         )
         t1 = time.time()
         print(f"[计时] [HybridRetriever] 向量检索耗时: {t1-t0:.2f} 秒")
-        # 使用LLM对结果进行重排
+
+        # 可选：融合 BM25 检索结果（真正的「混合」检索）
+        if self.use_bm25_db:
+            print("[计时] [HybridRetriever] 开始BM25检索 ...")
+            bm25_results = self.bm25_retriever.retrieve_by_company_name(
+                company_name=company_name,
+                query=query,
+                top_n=llm_reranking_sample_size,
+                return_parent_pages=return_parent_pages
+            )
+            t2 = time.time()
+            print(f"[计时] [HybridRetriever] BM25检索耗时: {t2-t1:.2f} 秒")
+            candidates = self._rrf_fuse(vector_results, bm25_results, top_n=llm_reranking_sample_size)
+            print(f"[计时] [HybridRetriever] RRF融合后候选数: {len(candidates)}")
+        else:
+            candidates = vector_results
+
+        # 可选：LLM 重排
+        if not self.llm_reranking:
+            return candidates[:top_n]
+
+        rerank_start = time.time()
         print("[计时] [HybridRetriever] 开始LLM重排 ...")
         reranked_results = self.reranker.rerank_documents(
             query=query,
-            documents=vector_results,
+            documents=candidates,
             documents_batch_size=documents_batch_size,
             llm_weight=llm_weight
         )
-        t2 = time.time()
-        print(f"[计时] [HybridRetriever] LLM重排耗时: {t2-t1:.2f} 秒")
-        print(f"[计时] [HybridRetriever] 总耗时: {t2-t0:.2f} 秒")
+        rerank_end = time.time()
+        print(f"[计时] [HybridRetriever] LLM重排耗时: {rerank_end-rerank_start:.2f} 秒")
+        print(f"[计时] [HybridRetriever] 总耗时: {rerank_end-t0:.2f} 秒")
         return reranked_results[:top_n]

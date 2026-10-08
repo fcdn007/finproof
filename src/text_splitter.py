@@ -1,4 +1,5 @@
 import json
+import re
 import tiktoken
 from pathlib import Path
 from typing import List, Dict, Optional
@@ -128,9 +129,28 @@ class TextSplitter():
         # 输出处理文件数统计
         print(f"已分块处理 {len(all_report_paths)} 个文件")
 
+    @staticmethod
+    def _build_page_line_map(lines: List[str]) -> Optional[List[int]]:
+        """
+        解析 markdown 中的 '# Page N' 标记，返回与 lines 等长的页码列表（1-based PDF 页码）。
+        首个标记之前的行归到第一个标记页；若整份文件无任何标记，返回 None（调用方回退到行号定位）。
+        """
+        page_of_line = []
+        current_page = None
+        for line in lines:
+            m = re.match(r'^#\s*Page\s+(\d+)', line.strip())
+            if m:
+                current_page = int(m.group(1))
+            page_of_line.append(current_page)
+        if current_page is None:
+            return None
+        first_page = next((p for p in page_of_line if p is not None), 1)
+        return [p if p is not None else first_page for p in page_of_line]
+
     def split_markdown_file(self, md_path: Path, chunk_size: int = 30, chunk_overlap: int = 5):
         """
-        按行分割 markdown 文件，每个分块记录起止行号和内容。
+        按行分割 markdown 文件，每个分块记录 PDF 页码、起止行号和内容。
+        page 字段来自 markdown 内的 '# Page N' 标记（真实 PDF 页码），而非行号。
         :param md_path: markdown 文件路径
         :param chunk_size: 每个分块的最大行数
         :param chunk_overlap: 分块重叠行数
@@ -138,6 +158,8 @@ class TextSplitter():
         """
         with open(md_path, 'r', encoding='utf-8') as f:
             lines = f.readlines()
+        # 行索引 -> PDF 页码映射；无 '# Page N' 标记时回退到行号定位
+        page_of_line = self._build_page_line_map(lines)
         chunks = []
         i = 0
         total_lines = len(lines)
@@ -146,9 +168,10 @@ class TextSplitter():
             end = min(i + chunk_size, total_lines)
             chunk_text = ''.join(lines[start:end])
             start_line = start + 1
+            page = page_of_line[start] if page_of_line is not None else start_line
             chunks.append({
-                'page': start_line,
-                'lines': [start_line, end],  # 行号从1开始
+                'page': page,                # 真实 PDF 页码（来自 '# Page N' 标记）
+                'lines': [start_line, end],  # markdown 行号（从 1 开始，用于调试定位）
                 'text': chunk_text
             })
             i += chunk_size - chunk_overlap
