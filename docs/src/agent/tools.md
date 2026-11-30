@@ -1,39 +1,41 @@
 # tools.py 分析报告
 
-> 面向：要给 Agent 增删工具、调整工具返回格式（截断、错误约定），或排查「模型绕开检索直接编答案」「工具没抛异常却回了 error JSON」的开发者。
-> 覆盖：`src/agent/tools.py`（252 行）
-> 最后更新：2026-11-30
+> 面向：要给 Agent 增删工具、调整工具返回格式（截断、错误约定），或排查「模型绕开检索直接编答案」「工具没抛异常却回了 error JSON」「摘要里的 msg-003 怎么取回原话」的开发者。
+> 覆盖：`src/agent/tools.py`（277 行）
+> 最后更新：2026-11-30（`recall_memory` 支持按 `msg_id` 回溯原文，hits 带编号）
 
 ## 0. 一句话定位
 
-把 `Pipeline` 的「检索 / 整链问答 / 库元信息 / 记忆召回 / 体检」包成 6 个带 JSON Schema 的函数，用 `_dump` 把每次结果硬截到 6000 字符、用内部的 `wrap()` 把任何异常转成 `{"error": ...}` JSON，让上层 LLM 可以一步一调用而不会因某个工具挂掉中断规划循环。
+把 `Pipeline` 的「检索 / 整链问答 / 库元信息 / 记忆召回与回溯 / 体检」包成 6 个带 JSON Schema 的函数，用 `_dump` 把每次结果硬截到 6000 字符、用内部的 `wrap()` 把任何异常转成 `{"error": ...}` JSON，让上层 LLM 可以一步一调用而不会因某个工具挂掉中断规划循环。
 
 ```
 Pipeline(paths, run_config) ─────┐
 MemoryManager（可选） ────────────┴──▶ ToolBox(pipeline, memory)
+                                        │ set_session(session_id)（planner.run 注入，53）
                                         │ specs() → [ToolSpec × 6]
-                                        │    └ as_openai_schema() → tools=[...]（planner.py:98）
+                                        │    └ as_openai_schema() → tools=[...]（planner.py:99–100）
 模型 tool_call ──▶ wrap(name, fn).runner(**args)
-                     ├─ try   fn(**args)：检索 / 整链问答 / 读 company_documents / 召回 / 体检
+                     ├─ try   fn(**args)：检索 / 整链问答 / 读 company_documents / 召回或按 msg_id 回溯 / 体检
                      ├─ except Exception → _dump({"error": "ExcType: msg"})
                      └─ _record()：_trace += {tool, args, seconds, preview[:400]}
                                         ▼
-                          JSON 字符串（≤ MAX_TOOL_CHARS）──▶ role="tool" 回填（planner.py:164）
+                          JSON 字符串（≤ MAX_TOOL_CHARS）──▶ role="tool" 回填（planner.py:166）
 ```
 
 ## 1. 模块职责
 
 **是什么**
 
-- **Schema 工厂**：`ToolSpec`（`:19–24`）加 `as_openai_schema`（`:26–34`）把「名字 / 描述 / JSON Schema / 可调用函数」翻译成 OpenAI function-calling 的 `{"type": "function", ...}`，`planner` 直接把它塞进 `tools=`（`src/agent/planner.py:98`）。
+- **Schema 工厂**：`ToolSpec`（`:19–24`）加 `as_openai_schema`（`:26–34`）把「名字 / 描述 / JSON Schema / 可调用函数」翻译成 OpenAI function-calling 的 `{"type": "function", ...}`，`planner` 直接把它塞进 `tools=`（`src/agent/planner.py:99–100`）。
 - **能力适配层**：6 个工具方法只做参数归一 + 调既有能力 + 结果裁剪，不重新实现检索或生成；`ToolBox` 是 `Pipeline` 的薄封装，不是独立组件。
-- **结果稳定器**：字符截断（`:16`、`:37–39`）、异常归一（`:169–170`）、调用留痕（`:79–83`）。这三件事让「工具失败」永远以**模型可读的数据**出现，而不是以异常形式炸掉 `run`。
-- **懒加载器**：`retriever` 属性（`:52–68`）在第一次检索时才构造 `HybridRetriever`，因此 `ToolBox` 本身零 IO；只问「有哪些公司」也不会加载 FAISS。
+- **结果稳定器**：字符截断（`:16`、`:37–39`）、异常归一（`:191–192`）、调用留痕（`:84–88`）。这三件事让「工具失败」永远以**模型可读的数据**出现，而不是以异常形式炸掉 `run`。
+- **懒加载器**：`retriever` 属性（`:58–73`）在第一次检索时才构造 `HybridRetriever`，因此 `ToolBox` 本身零 IO；只问「有哪些公司」也不会加载 FAISS。
+- **会话锚点**：`session_id`（`:51`，默认 `"default"`）由 `set_session`（`:53–54`）在每轮 `FinancialAgent.run` 开头注入（`src/agent/planner.py:98`），`recall_memory` 靠它把 `msg-NNN` 还原成原话。
 
 **不是什么**
 
-- 不实现检索与问答：分别委托 `src/retrieval/hybrid.py:406`（`retrieve_by_company_name`）和 `src/pipeline.py:633`（`answer_single_question`）。
-- 不做参数校验与重试：`top_k` 只夹到 1–10（`:90`），schema 里的 `required` 只给模型看、不做运行时校验；模型给错字段名要等 `planner.py:157–158` 才变成 `参数错误`，工具侧不重试（重试是 `planner` 的事）。
+- 不实现检索与问答：分别委托 `src/retrieval/hybrid.py:406`（`retrieve_by_company_name`）和 `src/pipeline.py:637`（`answer_single_question`）。
+- 不做参数校验与重试：`top_k` 只夹到 1–10（`:95`），schema 里的 `required` 只给模型看、不做运行时校验；模型给错字段名要等 `planner.py:156–157` 才变成 `参数错误`，工具侧不重试（重试是 `planner` 的事）。
 - 不缓存重结果：`knowledge_health` 每次调用都真跑 3 段 LLM 体检，`answer_question` 每次都新建 `QuestionsProcessor`。
 - 不保证 `_dump` 输出是合法 JSON：超过 6000 字符直接切一刀（`:39`），切在对象中间时结果不可解析。
 
@@ -45,20 +47,21 @@ MemoryManager（可选） ────────────┴──▶ ToolB
 | `ToolSpec` | 19–24 | dataclass：`name` / `description` / `parameters` / `func` |
 | `ToolSpec.as_openai_schema` | 26–34 | 转 OpenAI `{"type":"function","function":{...}}` |
 | `_dump` | 37–39 | `json.dumps` + 6000 字符硬截断 |
-| `ToolBox` | 42 | 工具容器，持有 `pipeline` / `memory` / 懒加载 retriever |
-| `ToolBox.__init__` | 45–49 | 只存引用，零 IO |
-| `ToolBox.retriever` | 52–68 | 懒加载 `HybridRetriever`，刻意 `llm_reranking=False` |
-| `ToolBox.companies` | 70–71 | `company_documents/*.json` 的公司名列表（排序） |
-| `ToolBox._pick_company` | 73–77 | 从问题文本猜公司，返回第一个子串命中 |
-| `ToolBox._record` | 79–83 | 写 `_trace`（tool/args/seconds/preview） |
-| `ToolBox.search_reports` | 86–103 | 单公司 chunk 级检索，回文件/页码/分数/片段 |
-| `ToolBox.answer_question` | 105–115 | 走完整 RAG 流水线（重排 + 分题型 + 页码校验） |
-| `ToolBox.compare_companies` | 117–125 | 直接 `answer_single_question`，返回字段比 `answer_question` 少 |
-| `ToolBox.list_knowledge_base` | 127–135 | 各库存在性 + 每公司报告数/分块数 |
-| `ToolBox.recall_memory` | 137–143 | 跨会话召回长期记忆，返回 role/score/text |
-| `ToolBox.knowledge_health` | 145–160 | 抽样跑覆盖/时效/冲突体检（实测通过，见 §6.5） |
-| `ToolBox.specs` | 163–252 | 构造 6 个 `ToolSpec`，用 `wrap` 包异常 |
-| `wrap`（`specs` 内闭包） | 164–173 | try/except + `_dump` + `_record`，异常不向上抛 |
+| `ToolBox` | 42 | 工具容器，持有 `pipeline` / `memory` / 懒加载 retriever / `session_id` |
+| `ToolBox.__init__` | 45–51 | 只存引用，零 IO；`session_id` 默认 `"default"` |
+| `ToolBox.set_session` | 53–54 | 注入当前会话 ID（空值回落 `"default"`） |
+| `ToolBox.retriever` | 58–73 | 懒加载 `HybridRetriever`，刻意 `llm_reranking=False` |
+| `ToolBox.companies` | 75–76 | `company_documents/*.json` 的公司名列表（排序） |
+| `ToolBox._pick_company` | 78–82 | 从问题文本猜公司，返回第一个子串命中 |
+| `ToolBox._record` | 84–88 | 写 `_trace`（tool/args/seconds/preview） |
+| `ToolBox.search_reports` | 91–108 | 单公司 chunk 级检索，回文件/页码/分数/片段 |
+| `ToolBox.answer_question` | 110–120 | 走完整 RAG 流水线（重排 + 分题型 + 页码校验） |
+| `ToolBox.compare_companies` | 122–130 | 直接 `answer_single_question`，返回字段比 `answer_question` 少 |
+| `ToolBox.list_knowledge_base` | 132–140 | 各库存在性 + 每公司报告数/分块数 |
+| `ToolBox.recall_memory` | 142–165 | 长期记忆召回（hits 带 `msg_id`）或按编号回溯本轮原文 |
+| `ToolBox.knowledge_health` | 167–182 | 抽样跑覆盖/时效/冲突体检（实测通过，见 §6.5） |
+| `ToolBox.specs` | 185–277 | 构造 6 个 `ToolSpec`，用 `wrap` 包异常 |
+| `wrap`（`specs` 内闭包） | 186–195 | try/except + `_dump` + `_record`，异常不向上抛 |
 
 ## 2. 关键类与函数详解
 
@@ -74,7 +77,7 @@ class ToolSpec:
 ```
 
 - 四个字段就是 function calling 的四要素；`func` 的约定是「关键字参数进、字符串出」，不强制。
-- `as_openai_schema()`（`:26–34`）原样透传 `parameters`，不补 `additionalProperties`、不校验 `required`。因此 schema 与实现不一致时不会有启动期报错，只会在调用时变成 `TypeError`，被 `planner.py:157–158` 兜成 `{"error": "参数错误：..."}`。
+- `as_openai_schema()`（`:26–34`）原样透传 `parameters`，不补 `additionalProperties`、不校验 `required`。因此 schema 与实现不一致时不会有启动期报错，只会在调用时变成 `TypeError`，被 `planner.py:156–157` 兜成 `{"error": "参数错误：..."}`。
 
 ### 2.2 `_dump(payload) -> str` — `:37–39`
 
@@ -85,72 +88,78 @@ return text[:MAX_TOOL_CHARS] + ("\n…（已截断）" if len(text) > MAX_TOOL_C
 
 - `ensure_ascii=False` 让中文报告名、页码不被转义；`indent=2` 用 token 换可读性，对模型定位字段有帮助。
 - **截断是硬切**：末尾追加的是普通文本而不是 JSON，所以超限后整条结果既不是合法 JSON、也不是合法 YAML。它只被回填给模型（不 `json.loads`），所以能工作；但任何想二次解析 `steps[*].result` 的代码都要先判断 `…（已截断）`。
-- `payload` 里出现 `set`、`Path` 等非 JSON 类型会 `TypeError`，由 `wrap` 兜住（`:169–170`）——这正是异常归一层的兜底价值。
+- `payload` 里出现 `set`、`Path` 等非 JSON 类型会 `TypeError`，由 `wrap` 兜住（`:191–192`）——这正是异常归一层的兜底价值。
 
-### 2.3 `ToolBox.__init__(pipeline, memory=None)` — `:45–49`
+### 2.3 `ToolBox.__init__(pipeline, memory=None)` — `:45–51` 与 `set_session`（`:53–54`）
 
-- 只保存 `pipeline`、`memory`、`_retriever = None`、`_trace = []`。构造不读盘、不建模型；同一个 `Pipeline` 可以配多个 `ToolBox`（例如不同记忆后端做对比）。
+- 只保存 `pipeline`、`memory`、`_retriever = None`、`_trace = []`、`session_id = "default"`。构造不读盘、不建模型；同一个 `Pipeline` 可以配多个 `ToolBox`（例如不同记忆后端做对比）。
+- `session_id` 是 `recall_memory` 按编号回溯时的作用域：`FinancialAgent.run` 每轮开头调 `self.toolbox.set_session(session_id)`（`src/agent/planner.py:98`），因此 `--session demo` 下产生的 `msg-002` 能被同一个会话取回；直接 new 一个 `ToolBox` 不调用 `set_session` 时是 `"default"`。
 
-### 2.4 `retriever` 属性 — `:52–68`
+### 2.4 `retriever` 属性 — `:58–73`
 
-- 懒 `from retrieval.hybrid import HybridRetriever`（`:55`），参数全部取自 `pipeline.paths` 与 `pipeline.run_config`：`vector_db_dir`、`documents_dir`、`bm25_db_path`、`use_bm25_db`、`use_doc2query`（`:58–67`）。
-- **`llm_reranking=False` 是刻意的**（`:63–65`）：重排是串行单条 LLM 调用，开发期实测 28 条候选要 70+ 秒；Agent 会自己读片段决定下一步，重排的边际收益抵不上延迟，关掉后单次检索回到 0.3 秒级。
-- 关掉重排不等于「只查 top_k」：`llm_reranking_sample_size` 仍是默认 28（`src/retrieval/hybrid.py:410`），`recall_n = 28 × 2 = 56`（`src/retrieval/hybrid.py:437`），向量与 BM25 各召回 56 条 → `_rrf_fuse(..., top_n=28)` 融合后截 28（`src/retrieval/hybrid.py:460`）→ 最后 `[:top_n]`（`src/retrieval/hybrid.py:467`）。所以 `top_k=5` 的真实成本是「两路各 56 条召回 + 一次融合」，实测 0.31 秒。
-- `use_bm25_db` 跟 `run_config` 走：CLI 的 `agent` 用 `configs['max']`（`src/cli.py:407`，`use_bm25_db=True`）才是真混合检索；直接 `RunConfig()` 是纯向量（`src/pipeline.py:64`）。
+- 懒 `from retrieval.hybrid import HybridRetriever`（`:60`），参数全部取自 `pipeline.paths` 与 `pipeline.run_config`：`vector_db_dir`、`company_documents_dir`（`:65`，注意不是 `documents_dir`）、`bm25_db_path`、`use_bm25_db`、`use_doc2query`（`:63–72`）。
+- **`llm_reranking=False` 是刻意的**（`:68–70`）：重排是串行单条 LLM 调用，开发期实测 28 条候选要 70+ 秒；Agent 会自己读片段决定下一步，重排的边际收益抵不上延迟，关掉后单次检索回到 0.3 秒级。
+- 关掉重排不等于「只查 top_k」：`llm_reranking_sample_size` 仍是默认 28（`src/retrieval/hybrid.py:410`），`recall_n = 28 × 2 = 56`（`src/retrieval/hybrid.py:437`），向量与 BM25 各召回 56 条 → `_rrf_fuse(..., top_n=28)` 融合后截 28（`src/retrieval/hybrid.py:460`）→ 最后 `[:top_k]`（`src/retrieval/hybrid.py:467`）。所以 `top_k=5` 的真实成本是「两路各 56 条召回 + 一次融合」，实测 0.31 秒。
+- `use_bm25_db` 跟 `run_config` 走：CLI 的 `agent` / `chat` 用 `configs['max']`（`src/cli.py:468` / `src/cli.py:373`，`use_bm25_db=True`）才是真混合检索；直接 `RunConfig()` 是纯向量（`src/pipeline.py:64`）。
 
 ### 2.5 `companies()` / `_pick_company(question)` / `_record(...)`
 
-- `companies()`（`:70–71`）：`company_documents/*.json` 的 stem 排序。公司名 = 合并文档文件名，这就是「知识库里有哪些公司」的唯一真源。
-- `_pick_company`（`:73–77`）：按 `companies()` 的顺序做子串匹配，返回第一个命中。问题里出现两家公司时只认排序靠前的那家，`search_reports` 因此只覆盖一家；跨公司必须走 `compare_companies` 或 `answer_question`。
-- `_record`（`:79–83`）：`_trace.append({"tool", "args", "seconds": round(..., 2), "preview": result[:400]})` 后原样返回 `result`。trace 只服务于观测（CLI/测试可读），`planner` 不消费它。
+- `companies()`（`:75–76`）：`company_documents/*.json` 的 stem 排序。公司名 = 合并文档文件名，这就是「知识库里有哪些公司」的唯一真源。
+- `_pick_company`（`:78–82`）：按 `companies()` 的顺序做子串匹配，返回第一个命中。问题里出现两家公司时只认排序靠前的那家，`search_reports` 因此只覆盖一家；跨公司必须走 `compare_companies` 或 `answer_question`。
+- `_record`（`:84–88`）：`_trace.append({"tool", "args", "seconds": round(..., 2), "preview": result[:400]})` 后原样返回 `result`。trace 只服务于观测（CLI/测试可读），`planner` 不消费它。
 
-### 2.6 `search_reports(query, company="", top_k=5) -> str` — `:86–103`
+### 2.6 `search_reports(query, company="", top_k=5) -> str` — `:91–108`
 
-1. 公司缺省用 `_pick_company(query)` 推断（`:87`）；推断不出直接回 `error` 并附可选公司列表（`:88–89`），让模型自己改参数，而不是抛异常。
-2. `top_k` 夹到 `[1, 10]`（`:90`），调 `retrieve_by_company_name(company, query, top_n=top_k)`（`:91`）。**没有**传 `return_parent_pages`，所以返回 chunk 级命中（默认 `False`，`src/retrieval/hybrid.py:415`），不是整页。
-3. 每条命中裁成 `{file, page, score, text}`（`:94–102`）：换行折成空格、正文 `[:900]`。
-4. `score` 取自 `doc["distance"]`（`:99`），语义随配置变：走 RRF 时是归一化到 `(0,1]` 的融合分（`src/retrieval/hybrid.py:395`），纯向量时是内积相似度（`src/retrieval/hybrid.py:299`），**不是** BM25 原始分。文档解释数字时别写成「BM25 得分」。
-5. 返回 `{"company", "query", "hits"}`（`:103`）。`top_k=5` 时五行 × 约 1000 字符仍在 6000 以内；`top_k ≥ 6` 很容易触发 `_dump` 截断（见 §6.7）。
+1. 公司缺省用 `_pick_company(query)` 推断（`:92`）；推断不出直接回 `error` 并附可选公司列表（`:93–94`），让模型自己改参数，而不是抛异常。
+2. `top_k` 夹到 `[1, 10]`（`:95`），调 `retrieve_by_company_name(company, query, top_n=top_k)`（`:96`）。**没有**传 `return_parent_pages`，所以返回 chunk 级命中（默认 `False`，`src/retrieval/hybrid.py:415`），不是整页。
+3. 每条命中裁成 `{file, page, score, text}`（`:98–107`）：换行折成空格、正文 `[:900]`。
+4. `score` 取自 `doc["distance"]`（`:104`），语义随配置变：走 RRF 时是归一化到 `(0,1]` 的融合分（`src/retrieval/hybrid.py:395`），纯向量时是内积相似度（`src/retrieval/hybrid.py:299`），**不是** BM25 原始分。文档解释数字时别写成「BM25 得分」。
+5. 返回 `{"company", "query", "hits"}`（`:108`）。`top_k=5` 时五行 × 约 1000 字符仍在 6000 以内；`top_k ≥ 6` 很容易触发 `_dump` 截断（见 §6.7）。
 
-### 2.7 `answer_question(question, kind="string", company="") -> str` — `:105–115`
+### 2.7 `answer_question(question, kind="string", company="") -> str` — `:110–120`
 
-- `company` 不在问题里时拼到问句前面（`:106`），避免模型重复写公司名。
-- 调 `pipeline.answer_single_question(q, kind=kind)`（`:107`；实现见 `src/pipeline.py:633–648`），返回 `final_answer` / `reasoning_summary` / `relevant_pages` / `references`（`references` 缺失时回退 `relevant_docs`，`:113`）。
-- 成本最高：每次都新建 `QuestionsProcessor`，走完整 RAG（LLM 重排 + 分题型提示词 + 页码校验 + 重试）。实测「2024 年毛利率」这一步 74.86 秒。`SYSTEM_PROMPT` 的规则 5（`src/agent/planner.py:27–28`）因此把它定位成 `search_reports` 不足时的兜底，而不是默认路径。
+- `company` 不在问题里时拼到问句前面（`:111`），避免模型重复写公司名。
+- 调 `pipeline.answer_single_question(q, kind=kind)`（`:112`；实现见 `src/pipeline.py:637–652`），返回 `final_answer` / `reasoning_summary` / `relevant_pages` / `references`（`references` 缺失时回退 `relevant_docs`，`:118`）。
+- 成本最高：每次都新建 `QuestionsProcessor`，走完整 RAG（LLM 重排 + 分题型提示词 + 页码校验 + 重试）。实测「2024 年毛利率」这一步 74.86 秒。`SYSTEM_PROMPT` 的规则 5（`src/agent/planner.py:27`）因此把它定位成 `search_reports` 不足时的兜底，而不是默认路径。
 
-### 2.8 `compare_companies(question) -> str` — `:117–125`
+### 2.8 `compare_companies(question) -> str` — `:122–130`
 
-- 直接 `answer_single_question(question, kind="string")`（`:118`），返回 `final_answer` / `reasoning_summary` / `relevant_pages`（`:119–124`），**丢掉 `references`**，与 `answer_question` 的字段不完全一致。
+- 直接 `answer_single_question(question, kind="string")`（`:123`），返回 `final_answer` / `reasoning_summary` / `relevant_pages`（`:124–129`），**丢掉 `references`**，与 `answer_question` 的字段不完全一致。
 - 「对比」不在工具里循环，靠问题文本写明两家公司 + `QuestionsProcessor` 的 `process_comparative_question`（`src/qa/processor.py:502`，引用汇总 `src/qa/processor.py:543`、`src/qa/processor.py:566`）。所以传给它的 `question` 必须自带公司名，否则退化成单公司问答。
 
-### 2.9 `list_knowledge_base() -> str` — `:127–135`
+### 2.9 `list_knowledge_base() -> str` — `:132–140`
 
-- `pipeline.check_databases()`（`:128`；`src/pipeline.py:473–482`）只查存在性，返回 `chunked_reports` / `vector_dbs` / `company_documents`（`use_bm25_db=True` 时多一个 `bm25_dbs`）。
-- 逐公司 `json.loads` 合并文档（`:131`），统计 `content.chunks` 总数与去重后的 `file_name`（`:132–134`）。
+- `pipeline.check_databases()`（`:133`；`src/pipeline.py:473–482`）只查存在性，返回 `chunked_reports` / `vector_dbs` / `company_documents`（`use_bm25_db=True` 时多一个 `bm25_dbs`）。
+- 逐公司 `json.loads` 合并文档（`:136`），统计 `content.chunks` 总数与去重后的 `file_name`（`:137–138`）。
 - 当前库实测：1 家公司（中芯国际）、9 份报告、377 个分块——与 `data/stock_data/databases/company_documents/中芯国际.json` 直读一致。
-- 描述里写「成本极低」（`:226`），但它是**全量读 JSON**：377 个分块是毫秒级，库大了会变成同步阻塞（没有分页、没有缓存）。
+- 描述里写「成本极低」（`:248`），但它是**全量读 JSON**：377 个分块是毫秒级，库大了会变成同步阻塞（没有分页、没有缓存）。
 
-### 2.10 `recall_memory(query, top_k=3) -> str` — `:137–143`
+### 2.10 `recall_memory(query="", top_k=3, msg_id="") -> str` — `:142–165`
 
-- `memory is None` 直接回 `error`「本次会话未启用长期记忆」（`:138–139`）——工具始终注册，靠返回值告诉模型「这个能力不可用」。
-- `self.memory.store.search(query, top_k=...)`（`:140`）**不传 `session_id`**，即全局跨会话召回（`src/memory/long_term.py:239` 的 ES 与 `src/memory/long_term.py:357` 的 SQLite 实现里 `session_id` 都是可选过滤）。这是特性也是风险：别的测试会话聊过的数字会被召回。
-- 只回 `role` / `score`（3 位小数）/ `text[:300]`（`:142`），`MemoryHit` 的 `ts` / `session_id` / `meta` 被丢掉（字段见 `src/memory/long_term.py:82–100`）。
+两种模式，`msg_id` 优先：
 
-### 2.11 `knowledge_health(max_chunks=20) -> str` — `:145–160`
+- **按编号回溯**（`:145–149`）：`self.memory.get_message(self.session_id, msg_id)`（`:146`）取回该会话的原文；编号不存在回 `error`「会话 {session_id} 中没有编号 {msg_id}」（`:147–148`）；命中则回 `{msg_id, role, text}`（`:149`）——**完整原文**，不再 `[:300]` 截断，这正是「摘要里的结论回原文核对」的入口。
+- **关键词召回**（`:150–165`）：`self.memory.store.search(query, top_k=...)`（`:150`）**不传 `session_id`**，即全局跨会话召回（`src/memory/long_term.py:243` 的 ES 与 `src/memory/long_term.py:376` 的 SQLite 实现里 `session_id` 都是可选过滤）。这是特性也是风险：别的测试会话聊过的数字会被召回。
+- 召回结果每条只回 `msg_id` / `role` / `score`（3 位小数）/ `text[:300]`（`:156–159`），`MemoryHit` 的 `ts` / `session_id` / `meta` 被丢掉（字段见 `src/memory/long_term.py:83–103`）；顶层再带 `note`（`:163`）：「msg_id 是当时的原文编号，可在会话归档中回溯」，提示模型可以用编号二次取证。
+- `memory is None` 时不分模式，直接回 `error`「本次会话未启用长期记忆」（`:143–144`）——工具始终注册，靠返回值告诉模型「这个能力不可用」。
+- `msg_id` 来自 ① 摘要块的【原文编号】行（`src/memory/short_term.py:226–230`）、② 上一轮工具返回的 hits；ES 老索引或升级前写入的 SQLite 行没有编号，此时该字段是空串，模型不该凭空引用。
 
-- 懒 import `KnowledgeBaseHealthChecker`、`load_chunks`（`:146`）。
-- 抽样：`load_chunks(Path(self.pipeline.paths.documents_dir))[: max(1, int(max_chunks))]`（`:148`）——`documents_dir` 指向 `databases/chunked_reports`（`src/pipeline.py:39`），`load_chunks` 按文件名字典序读入（`src/knowledge/health.py:73`），所以取的是「排序在前」的分块，不是随机样本。
-- 真正跑体检：`KnowledgeBaseHealthChecker().generate_health_report(chunks, queries=None)`（`:149`），依次跑覆盖 / 时效 / 冲突三段 LLM 检查（`src/knowledge/health.py:241–264`），每批 40 块（`src/knowledge/health.py:25`）。**很慢**：`max_chunks=4` 也要 3 次串行请求；`max_chunks=20` 时每段 1 批，仍然是 3 次。
-- 回 `overall_health_score` / `health_level` / `coverage_score` / `freshness_score` / `consistency_score` / `recommendations` / `sample_note`（`:152–158`），取值用报告的真实嵌套键（`missing_knowledge.coverage_score` 等，`src/knowledge/health.py:255–263`），不再有字段是 `None`。
+### 2.11 `knowledge_health(max_chunks=20) -> str` — `:167–182`
+
+- 懒 import `KnowledgeBaseHealthChecker`、`load_chunks`（`:168`）。
+- 抽样：`load_chunks(Path(self.pipeline.paths.documents_dir))[: max(1, int(max_chunks))]`（`:170`）——`documents_dir` 指向 `databases/chunked_reports`（`src/pipeline.py:39`），`load_chunks` 按文件名字典序读入（`src/knowledge/health.py:73`），所以取的是「排序在前」的分块，不是随机样本。
+- 真正跑体检：`KnowledgeBaseHealthChecker().generate_health_report(chunks, queries=None)`（`:171`），依次跑覆盖 / 时效 / 冲突三段 LLM 检查（`src/knowledge/health.py:241–264`），每批 40 块（`src/knowledge/health.py:25`）。**很慢**：`max_chunks=4` 也要 3 次串行请求；`max_chunks=20` 时每段 1 批，仍然是 3 次。
+- 回 `overall_health_score` / `health_level` / `coverage_score` / `freshness_score` / `consistency_score` / `recommendations` / `sample_note`（`:172–181`），取值用报告的真实嵌套键（`missing_knowledge.coverage_score` 等，`src/knowledge/health.py:255–263`），不再有字段是 `None`。
 - 实测 `knowledge_health(4)`：`overall_health_score 0.573`（`health_level`「一般」）、覆盖率 0.42、时效 0.35、一致性 1.0、2 条 `recommendations`。
-- `sample_note` 明写「仅抽样 N 个分块，非全库体检」（`:158`），避免模型把抽样分当成全库结论。
+- `sample_note` 明写「仅抽样 N 个分块，非全库体检」（`:180`），避免模型把抽样分当成全库结论。
 
-### 2.12 `specs() -> List[ToolSpec]` — `:163–252`
+### 2.12 `specs() -> List[ToolSpec]` — `:185–277`
 
-- 内部 `wrap(name, fn)`（`:164–173`）闭包出 `runner(**kwargs)`：计时 → `try: fn(**kwargs)` → `except Exception` 转 `_dump({"error": f"{type(exc).__name__}: {exc}"})`（`:169–170`）→ `_record`。**异常不向上抛**，规划循环因此不会因工具挂掉而中断。
-- 注册的 6 个工具（顺序即模型看到的顺序）：`search_reports`（`:177`）、`answer_question`（`:194`）、`compare_companies`（`:215`）、`list_knowledge_base`（`:225`）、`recall_memory`（`:231`）、`knowledge_health`（`:244`）。
-- `required` 只出现在 `search_reports`（`:189`）、`answer_question`（`:210`）、`compare_companies`（`:220`）、`recall_memory`（`:239`）；`list_knowledge_base` 是空 `properties`，`knowledge_health` 只有可选的 `max_chunks`，两者都不写 `required`。
-- `search_reports` 的 description 现已改成「向量 + BM25 + RRF 融合…（不重排，快）」（`:178–181`），与 `:65` 的 `llm_reranking=False` 一致（见 §6.6 的修复记录）。
+- 内部 `wrap(name, fn)`（`:186–195`）闭包出 `runner(**kwargs)`：计时（`:188`）→ `try: fn(**kwargs)`（`:189–190`）→ `except Exception` 转 `_dump({"error": f"{type(exc).__name__}: {exc}"})`（`:191–192`）→ `_record`（`:193`）。**异常不向上抛**，规划循环因此不会因工具挂掉而中断。
+- 注册的 6 个工具（顺序即模型看到的顺序）：`search_reports`（`:198`）、`answer_question`（`:215`）、`compare_companies`（`:236`）、`list_knowledge_base`（`:246`）、`recall_memory`（`:252`）、`knowledge_health`（`:268`）。
+- `required` 只出现在 `search_reports`（`:211`）、`answer_question`（`:232`）、`compare_companies`（`:242`）；`list_knowledge_base` 是空 `properties`（`:249`），`recall_memory` 的 `query`/`top_k`/`msg_id` 全部可选（`:258–265`，因为回溯场景不需要 query），`knowledge_health` 只有可选的 `max_chunks`，三者都不写 `required`。
+- `search_reports` 的 description 是「向量 + BM25 + RRF 融合…（不重排，快）」（`:200–203`），与 `:68–70` 的 `llm_reranking=False` 一致（见 §6.6 的修复记录）。
+- `recall_memory` 的 description（`:254–257`）明确写了「也可传 msg_id 按编号回溯本轮会话的原文。摘要里出现的 msg-NNN 编号可用它取回原话核对」，这是让模型主动回溯编号的唯一提示，改描述时别丢。
 
 ## 3. 数据流（真实一轮）
 
@@ -174,59 +183,62 @@ return text[:MAX_TOOL_CHARS] + ("\n…（已截断）" if len(text) > MAX_TOOL_C
 完整链路：
 
 ```
-planner 组装 tools（planner.py:97–99）
-  → 模型返回 tool_calls（planner.py:117–119）
-  → tool_map["search_reports"](**{"query": "...", "company": "中芯国际"})（planner.py:153）
+planner 组装 tools（planner.py:98–101）
+  → 模型返回 tool_calls（planner.py:119）
+  → tool_map["search_reports"](**{"query": "...", "company": "中芯国际"})（planner.py:155）
   → search_reports：推断公司 → 夹 top_k → HybridRetriever（retrieval/hybrid.py:406）
   → {company, query, hits}（≤5 条）→ _dump 序列化 + 截断
-  → wrap 计时并写 _trace → 字符串回填 role="tool"（planner.py:164）
-  → 模型基于片段决定继续调 answer_question 或收尾
+  → wrap 计时并写 _trace → 字符串回填 role="tool"（planner.py:166）
+  → 模型基于片段决定继续调 answer_question，或调 recall_memory(msg_id="msg-003") 核对原话
 ```
 
 ## 4. 依赖与配置（内部模块 / 第三方 / 环境变量 / 路径）
 
 - **模块级依赖**：只有 `json` / `time` / `dataclasses` / `pathlib` / `typing`（`:10–14`）。重依赖全部函数内懒加载，`import agent.tools` 不会拉起 FAISS 或 openai。
 - **内部符号**：
-  - `retrieval.hybrid.HybridRetriever`（`:55`；真实签名 `src/retrieval/hybrid.py:352–360`：`vector_db_dir, documents_dir, bm25_db_dir=None, use_bm25_db=False, llm_reranking=True, use_doc2query=False`）
-  - `pipeline.answer_single_question`（`:107`、`:118` → `src/pipeline.py:633`）
-  - `pipeline.check_databases`（`:128` → `src/pipeline.py:473`）
-  - `knowledge.health.load_chunks` / `KnowledgeBaseHealthChecker`（`:146` → `src/knowledge/health.py:73`、`src/knowledge/health.py:104`；报告结构 `src/knowledge/health.py:241–264`）
-  - `memory.store.search`（`:140` → `src/memory/long_term.py:239` / `src/memory/long_term.py:357`）
+  - `retrieval.hybrid.HybridRetriever`（`:60`；真实签名 `src/retrieval/hybrid.py:352–360`：`vector_db_dir, documents_dir, bm25_db_dir=None, use_bm25_db=False, llm_reranking=True, use_doc2query=False`）
+  - `pipeline.answer_single_question`（`:112`、`:123` → `src/pipeline.py:637`）
+  - `pipeline.check_databases`（`:133` → `src/pipeline.py:473`）
+  - `knowledge.health.load_chunks` / `KnowledgeBaseHealthChecker`（`:168` → `src/knowledge/health.py:73`、`src/knowledge/health.py:104`；报告结构 `src/knowledge/health.py:241–264`）
+  - `memory.store.search`（`:150` → `src/memory/long_term.py:243` / `src/memory/long_term.py:376`）、`memory.get_message`（`:146` → `src/memory/manager.py:238`）
 - **未直接读环境变量**；`DASHSCOPE_API_KEY`（embedding 与 `answer_question` 的生成，`src/retrieval/hybrid.py:167–169`）、`ES_URL` / `RAGCY_MEMORY_INDEX`（`src/memory/long_term.py:29–30`）都经下游生效。
-- **路径**：`data/stock_data/databases/{company_documents,chunked_reports,vector_dbs,bm25_dbs}`，全部经 `pipeline.paths` 取；本文件只在 `:71`、`:131` 用 `company_documents_dir` 拼 `*.json`。
-- **可调项**：`top_k`（1–10，`:90`）、`recall_memory.top_k`（1–8，`:140`）、`max_chunks`（`:145`）、`MAX_TOOL_CHARS`（`:16`，全局，影响所有工具）。
+- **路径**：`data/stock_data/databases/{company_documents,chunked_reports,vector_dbs,bm25_dbs}`，全部经 `pipeline.paths` 取；本文件在 `:76`、`:136` 用 `company_documents_dir` 拼 `*.json`。
+- **可调项**：`top_k`（1–10，`:95`）、`recall_memory.top_k`（1–8，`:150`）、`max_chunks`（`:167`）、`MAX_TOOL_CHARS`（`:16`，全局，影响所有工具）。
 
 ## 5. 调用关系
 
 | 调用方 | 位置 | 方式 |
 |---|---|---|
-| `FinancialAgent.run` | `src/agent/planner.py:97–98` | `self.toolbox.specs()` → `as_openai_schema()` |
-| `FinancialAgent.run` | `src/agent/planner.py:146–164` | `tool_map[name](**args)`，结果回填 `role="tool"` |
-| `Pipeline.ask_agent` | `src/pipeline.py:631` | 构造 `FinancialAgent(pipeline, ..., memory=memory)`，间接持有 `ToolBox` |
-| CLI `agent` 命令 | `src/cli.py:420` | `pipeline.ask_agent(...)`，`on_step` 打印 `result[:300]`（`src/cli.py:417`） |
-| Streamlit | `app_streamlit.py:132` | `use_agent` 模式下把 step 写进 status 再 `render_answer` |
-| 包导出 | `src/agent/__init__.py:4` | `from agent import ToolBox, ToolSpec` |
+| `FinancialAgent.run` | `src/agent/planner.py:98` | `self.toolbox.set_session(session_id)`，先于任何工具调用 |
+| `FinancialAgent.run` | `src/agent/planner.py:99–100` | `self.toolbox.specs()` → `as_openai_schema()` |
+| `FinancialAgent.run` | `src/agent/planner.py:148–166` | `tool_map[name](**args)`，结果回填 `role="tool"` |
+| `Pipeline.ask_agent` | `src/pipeline.py:612` | 构造 `HybridAgent(...)` → `FinancialAgent`，间接持有 `ToolBox` |
+| CLI `agent` 命令 | `src/cli.py:455–502` | `pipeline.ask_agent(..., on_step=show)`（`src/cli.py:481–484`）；`show` 定义在 `470–478`（每步打印工具名/参数/耗时 + 结果前 300 字）；`trace` 见 `src/cli.py:488–494` |
+| Streamlit | `app_streamlit.py:151` | `use_agent` 模式下把 trace 写进 status 再 `render_answer` |
+| 包导出 | `src/agent/__init__.py:10` | `from agent.tools import ToolBox, ToolSpec`，`__all__` 见 `12` |
 
-工具内部的下游：`retriever` → `src/retrieval/hybrid.py:406`；`list_knowledge_base` → `src/pipeline.py:473`；`knowledge_health` → `src/knowledge/health.py:241`；`recall_memory` → `src/memory/long_term.py:239/357`。
+工具内部的下游：`retriever` → `src/retrieval/hybrid.py:406`；`list_knowledge_base` → `src/pipeline.py:473`；`knowledge_health` → `src/knowledge/health.py:241`；`recall_memory` → `src/memory/long_term.py:243/376`、`src/memory/manager.py:238`。
 
 ## 6. 注意事项 / 坑
 
 **已修（保留教训，改代码时别回退）**
 
-1. **构造 `HybridRetriever` 时传了不存在的参数**：第一版传 `reranking_model=` / `api_provider=`，直接 `AttributeError`。现在只传 `vector_db_dir` / `documents_dir` / `bm25_db_dir` / `use_bm25_db` / `llm_reranking` / `use_doc2query`（`:58–67`），与 `src/retrieval/hybrid.py:352–360` 一一对应。加参数前先看构造函数签名。
-2. **工具报错后模型用训练记忆编造**（典型：「2024 年报尚未发布」）：现在两层防线——`SYSTEM_PROMPT` 规则 6 禁止用训练记忆（`src/agent/planner.py:29`），以及 `planner.py:165–174` 在结果含 `"error"` 时追加 system 提醒「修正参数重试一次…否则回答知识库检索失败，不得使用模型自身记忆作答」。本文件只负责把异常变成 `{"error": ...}`，纠偏逻辑不在工具里。
-3. **长期记忆把错误答案带回下一轮**：`planner._system_messages` 给记忆块加了「它是『过去说过的话』，不是知识库事实」的标注（`src/agent/planner.py:80–85`），并清理了测试会话；但失败轮仍会被 `record_turn` 写入（见 `docs/src/agent/planner.md` §6.9）。
-4. **第一版 `search_reports` 开着 LLM 重排，单次 77 秒**：关掉后（`:65`）回到 0.3 秒级。原因见 §2.4——重排是串行单条调用，28 条候选不可并行。
-5. **`knowledge_health` 曾恒失败（两处 bug 叠加，已修）**：旧实现读不存在的 `self.pipeline.paths.chunked_reports_path`（旧 `:149`），必然 `AttributeError`；键名也写成 `overall` / `coverage` / `freshness` / `consistency`，与报告结构对不上，字段全是 `None`。修法：路径改 `self.pipeline.paths.documents_dir`（`:148`），取值改 `overall_health_score`、`missing_knowledge.coverage_score`、`outdated_knowledge.freshness_score`、`conflicting_knowledge.consistency_score`、`recommendations`（`:152–157`）。`knowledge_health(4)` 实测返回 0.573 / 一般 / 覆盖率 0.42 / 时效 0.35 / 一致性 1.0 / 2 条建议。
-6. **`search_reports` 的 description 与实际行为不符（已修）**：旧描述写「LLM 重排」，而 `:65` 早已关闭，模型可能误以为拿到的是重排后的页码优先级。现描述为「向量 + BM25 + RRF 融合…（不重排，快）」（`:178–181`），矛盾已消除。
+1. **构造 `HybridRetriever` 时传了不存在的参数**：第一版传 `reranking_model=` / `api_provider=`，直接 `AttributeError`。现在只传 `vector_db_dir` / `documents_dir`（`company_documents_dir`）/ `bm25_db_dir` / `use_bm25_db` / `llm_reranking` / `use_doc2query`（`:63–72`），与 `src/retrieval/hybrid.py:352–360` 一一对应。加参数前先看构造函数签名。
+2. **工具报错后模型用训练记忆编造**（典型：「2024 年报尚未发布」）：现在两层防线——`SYSTEM_PROMPT` 规则 6 禁止用训练记忆（`src/agent/planner.py:29`），以及 `planner.py:167–176` 在结果含 `"error"` 时追加 system 提醒「修正参数重试一次…否则回答知识库检索失败，不得使用模型自身记忆作答」。本文件只负责把异常变成 `{"error": ...}`，纠偏逻辑不在工具里。
+3. **长期记忆把错误答案带回下一轮**：`planner._system_messages` 给记忆块加了「它是『过去说过的话』，不是知识库事实」的标注（`src/agent/planner.py:76–87`，措辞在 `82`），并清理了测试会话；但失败轮仍会被 `record_turn` 写入（见 `docs/src/agent/planner.md` §6.9）。
+4. **第一版 `search_reports` 开着 LLM 重排，单次 77 秒**：关掉后（`:68–70`）回到 0.3 秒级。原因见 §2.4——重排是串行单条调用，28 条候选不可并行。
+5. **`knowledge_health` 曾恒失败（两处 bug 叠加，已修）**：旧实现读不存在的 `self.pipeline.paths.chunked_reports_path`，必然 `AttributeError`；键名也写成 `overall` / `coverage` / `freshness` / `consistency`，与报告结构对不上，字段全是 `None`。修法：路径改 `self.pipeline.paths.documents_dir`（`:170`），取值改 `overall_health_score`、`missing_knowledge.coverage_score`、`outdated_knowledge.freshness_score`、`conflicting_knowledge.consistency_score`、`recommendations`（`:174–179`）。`knowledge_health(4)` 实测返回 0.573 / 一般 / 覆盖率 0.42 / 时效 0.35 / 一致性 1.0 / 2 条建议。
+6. **`search_reports` 的 description 与实际行为不符（已修）**：旧描述写「LLM 重排」，而 `:68–70` 早已关闭，模型可能误以为拿到的是重排后的页码优先级。现描述为「向量 + BM25 + RRF 融合…（不重排，快）」（`:200–203`），矛盾已消除。
 
 **仍存在**
 
-7. **`top_k ≥ 6` 触发 6000 字符截断**：`search_reports` 的 description 允许 `top_k` 到 10（`:187`），但 6 条 ×（约 900 字正文 + JSON 结构）就可能超限，结果变成非 JSON 文本。要么把上限降到 5，要么把 `text` 再裁短。
+7. **`top_k ≥ 6` 触发 6000 字符截断**：`search_reports` 的 description 允许 `top_k` 到 10（`:209`），但 6 条 ×（约 900 字正文 + JSON 结构）就可能超限，结果变成非 JSON 文本。要么把上限降到 5，要么把 `text` 再裁短。
 8. **`_record` 的 `preview` 只有 400 字符**：排障时看不到完整工具输出；完整结果在 planner 的 `steps[*].result` 里（≤6000 字符/条），两者要分开看。
-9. **`recall_memory` 不按会话过滤**（`:140`）：其它会话（包括测试会话）聊过的内容会被召回，且 `max_steps` 内没有「清空记忆」的工具。要隔离必须换 `session_id` 或换后端。
+9. **`recall_memory` 的关键词召回不按会话过滤**（`:150`）：其它会话（包括测试会话）聊过的内容会被召回，且 `max_steps` 内没有「清空记忆」的工具。要隔离必须换 `session_id` 或换后端；`msg_id` 回溯（`:146`）则相反，只查当前 `session_id`。
 10. **`_pick_company` 只认第一个公司**：`sorted()` 顺序下「A 公司」永远先于「A 公司B」，多公司问题会被静默降级成单公司检索；对比类问题必须用 `compare_companies`。
 11. **`knowledge_health` 的抽样不是随机、且很慢**：`[:max_chunks]` 取的是 `load_chunks` 按文件名字典序返回后的前 N 块（`src/knowledge/health.py:73`），体检结论只代表排序靠前的几份报告；每次调用还要跑 3 段串行 LLM，不适合放进常规问答循环。
+12. **`msg_id` 可能为空串**：ES 老索引没有 `msg_id` 字段（mapping 升级后需重建索引才会写入），SQLite 升级前写入的行也没有 `memory_ids` 旁表记录；此时 hits 里的 `msg_id` 是 `""`（`:156`），模型若据此「回溯」只会在 `:147–148` 拿到「没有编号」的错误。排查时先看 `python main.py memory show <session>` 的【原文编号】。
+13. **`recall_memory` 的 schema 全可选**（`:258–265`）：`query` 与 `msg_id` 都不填时，`:150` 会拿空串去检索，多半回空 hits；这是为了「按编号回溯可省 query」做的让步，代价是模型可能两个都不填。
 
 ## 7. 最小使用示例
 
@@ -240,6 +252,7 @@ from memory import MemoryManager
 pipeline = Pipeline(Path("data/stock_data"), run_config=configs["max"])  # max：use_bm25_db=True
 memory = MemoryManager(prefer="auto")
 box = ToolBox(pipeline, memory=memory)
+box.set_session("demo")                        # 不调则按 "default" 会话回溯
 
 print(box.companies())                         # ['中芯国际']
 print(box.list_knowledge_base()[:200])         # databases + 每公司 chunks / reports
@@ -256,6 +269,7 @@ memory.close()
 
 ```python
 print(box.specs()[1].func(question="中芯国际2024年毛利率是多少？")[:200])
+print(box.specs()[4].func(msg_id="msg-002")[:300])       # 按编号回溯原话
 ```
 
 CLI 等价入口：
@@ -263,6 +277,8 @@ CLI 等价入口：
 ```bash
 python main.py agent "知识库里有哪些公司？各有几份报告？" --session demo --max-steps 6
 python main.py agent "中芯国际2024年毛利率是多少？" --session demo --memory-backend sqlite
+python main.py memory show demo          # 看摘要与【原文编号】
+python main.py memory msg demo msg-002   # 按编号取回完整原话
 ```
 
-> 复现提示：`search_reports` / `answer_question` 依赖 `data/stock_data/databases/` 的当前产物与 `DASHSCOPE_API_KEY`；换索引或换模型耗时会变，但「先 `search_reports`、不够再 `answer_question`」的 fallback 逻辑不变。
+> 复现提示：`search_reports` / `answer_question` 依赖 `data/stock_data/databases/` 的当前产物与 `DASHSCOPE_API_KEY`；换索引或换模型耗时会变，但「先 `search_reports`、不够再 `answer_question`、需要核对原话再 `recall_memory(msg_id=...)`」的链路不变。

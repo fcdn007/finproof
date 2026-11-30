@@ -86,6 +86,7 @@ class HybridAgent:
         self.pipeline = pipeline
         self.memory = memory
         self.max_steps = max_steps
+        self._on_step: Optional[Callable] = None
         self.reactive = FinancialAgent(pipeline, model=model, max_steps=max_steps, memory=memory)
         self.model = self.reactive.model
         self.client = self.reactive.client
@@ -132,7 +133,11 @@ class HybridAgent:
     # ---------- 节点：反应式 ----------
     def reactive_node(self, state: HybridState) -> Dict[str, Any]:
         t0 = time.time()
-        result = self.reactive.run(state["question"], session_id=state.get("session_id", "default"))
+        result = self.reactive.run(
+            state["question"],
+            session_id=state.get("session_id", "default"),
+            on_step=self._on_step,
+        )
         steps = [
             {"layer": "反应式", **s} for s in result.get("steps", [])
         ]
@@ -175,6 +180,16 @@ class HybridAgent:
                 session_id=state.get("session_id", "default"),
                 record_memory=False,
             )
+            if self._on_step is not None:
+                self._on_step(
+                    {
+                        "step": len(steps) + 1,
+                        "tool": f"子任务 {index}/{len(state.get('subtasks') or [])}",
+                        "args": {"goal": goal},
+                        "seconds": round(time.time() - t0, 2),
+                        "result": sub.get("final_answer", ""),
+                    }
+                )
             results.append({"goal": goal, "answer": sub.get("final_answer", "")})
             for s in sub.get("steps", []):
                 steps.append({"layer": f"深思熟虑·子任务{index}", **s})
@@ -235,9 +250,16 @@ class HybridAgent:
         return g.compile()
 
     # ---------- 对外 ----------
-    def run(self, question: str, session_id: str = "default", mode: str = "auto") -> Dict[str, Any]:
+    def run(
+        self,
+        question: str,
+        session_id: str = "default",
+        mode: str = "auto",
+        on_step: Optional[Callable] = None,
+    ) -> Dict[str, Any]:
         if mode not in MODES:
             mode = "auto"
+        self._on_step = on_step
         t0 = time.time()
         final: Dict[str, Any] = {}
 

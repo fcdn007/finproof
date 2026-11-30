@@ -155,8 +155,8 @@ record_memory=True 时 record_turn(...) → {final_answer, steps, model, elapsed
 
 | 调用方 | 位置 | 方式 |
 |---|---|---|
-| `Pipeline.ask_agent` | `src/pipeline.py:612–635` | 构造 `HybridAgent`（`:630–634`）后调 `agent.run(question, session_id=..., mode=mode)`（`:635`）；反应式路径由 `HybridAgent.reactive_node` 调 `FinancialAgent.run`（`src/agent/graph.py:135`），深思熟虑子任务调 `run(..., record_memory=False)`（`graph.py:173–177`） |
-| CLI `agent` 命令 | `src/cli.py:396–443` | `MemoryManager(prefer=...)` + `Pipeline(_data_root(), run_config=configs['max'])` → `ask_agent(..., mode=...)`（`:422–425`）；`show()` 定义在 `:411–419`，但没有下传 `on_step`，实际在 `:429–435` 逐条打印 `trace` |
+| `Pipeline.ask_agent` | `src/pipeline.py:612–636` | 构造 `HybridAgent`（`:630–634`）后调 `agent.run(question, session_id=..., mode=mode, on_step=on_step)`（`:636`，`on_step` 形参在 `:620`）；反应式路径由 `HybridAgent.reactive_node` 调 `FinancialAgent.run`（`src/agent/graph.py:137–141`），深思熟虑子任务调 `run(..., record_memory=False)`（`graph.py:174–179`） |
+| CLI `agent` 命令 | `src/cli.py:455–502` | `MemoryManager(prefer=...)` + `Pipeline(_data_root(), run_config=configs['max'])` → `ask_agent(..., mode=mode, on_step=show)`（`481–484`）；`show()` 定义在 `:470–478`，**已接通 on_step**：反应式每次工具调用实时打印（`graph.py:139`），深思熟虑每个子任务完成也回调（`graph.py:183–193`）；结束再在 `:488–494` 逐条打印 `trace` |
 | Streamlit | `app_streamlit.py:151–158` | `ask_agent(..., mode=agent_mode)`（`:151–154`），每个 `trace` 写进 `st.status`（`:155–158`） |
 | 包导出 | `src/agent/__init__.py:3` | `from agent import FinancialAgent, SYSTEM_PROMPT` |
 

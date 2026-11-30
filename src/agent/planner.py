@@ -95,6 +95,7 @@ class FinancialAgent:
         on_step: Optional[Callable[[Dict[str, Any]], None]] = None,
         record_memory: bool = True,
     ) -> Dict[str, Any]:
+        self.toolbox.set_session(session_id)
         specs = self.toolbox.specs()
         tools = [spec.as_openai_schema() for spec in specs]
         tool_map = {spec.name: spec.func for spec in specs}

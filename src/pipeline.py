@@ -617,6 +617,7 @@ class Pipeline:
         max_steps: int = 6,
         memory=None,
         mode: str = "auto",
+        on_step=None,
     ) -> dict:
         """三层混合智能体问答。
 
@@ -632,7 +633,7 @@ class Pipeline:
 
         manager = memory if memory is not None else MemoryManager(prefer="auto")
         agent = HybridAgent(self, model=model, max_steps=max_steps, memory=manager)
-        return agent.run(question, session_id=session_id, mode=mode)
+        return agent.run(question, session_id=session_id, mode=mode, on_step=on_step)
 
     def answer_single_question(self, question: str, kind: str = "string"):
         """

@@ -289,6 +289,65 @@ def kb_version_compare(version_a, version_b, top_k, company, questions_path, ski
 
 
 # ---------------------------------------------------------------------------
+# 记忆归档（摘要 + 原文编号回溯）
+# ---------------------------------------------------------------------------
+@cli.group('memory')
+def memory_group():
+    """查看/回溯某个会话的分级记忆（摘要、原文编号、归档原文）。"""
+
+
+@memory_group.command('show')
+@click.argument('session_id')
+@click.option('--backend', type=click.Choice(['auto', 'es', 'sqlite']), default="auto", show_default=True)
+@click.option('--full', is_flag=True, help='打印窗口外的全部归档原文')
+def memory_show(session_id, backend, full):
+    """打印会话摘要、摘要覆盖的原文编号、以及窗口内外的消息。"""
+    from memory import MemoryManager
+
+    manager = MemoryManager(prefer=backend)
+    try:
+        session = manager.session(session_id)
+        click.echo(click.style(f"会话 {session_id}", bold=True))
+        click.echo(f"归档 {len(session.archive)} 条 / 窗口 {len(session.recent())} 条 / "
+                   f"已折叠 {session.covered} 条")
+        if session.summary:
+            click.echo(click.style("\n【早期会话摘要】", fg="cyan"))
+            click.echo(session.summary)
+            ids = session.source_ids()
+            click.echo(click.style("\n【原文编号】", fg="cyan") + "、".join(ids))
+        else:
+            click.echo("（暂无摘要：窗口还没溢出）")
+        click.echo(click.style("\n【窗口内对话】", fg="cyan"))
+        for turn in session.recent():
+            click.echo(f"[{turn.msg_id}] {'用户' if turn.role == 'user' else '助手'}：{turn.text[:200]}")
+        if full and session.covered:
+            click.echo(click.style("\n【归档原文（窗口外）】", fg="cyan"))
+            for turn in session.archive[: session.covered]:
+                click.echo(f"[{turn.msg_id}] {'用户' if turn.role == 'user' else '助手'}：{turn.text[:200]}")
+    finally:
+        manager.close()
+
+
+@memory_group.command('msg')
+@click.argument('session_id')
+@click.argument('msg_id')
+@click.option('--backend', type=click.Choice(['auto', 'es', 'sqlite']), default="auto", show_default=True)
+def memory_msg(session_id, msg_id, backend):
+    """按原文编号回溯一条消息（摘要里的结论可据此核对原话）。"""
+    from memory import MemoryManager
+
+    manager = MemoryManager(prefer=backend)
+    try:
+        turn = manager.get_message(session_id, msg_id)
+        if turn is None:
+            raise click.ClickException(f"会话 {session_id} 中不存在编号 {msg_id}")
+        click.echo(click.style(f"[{turn['msg_id']}] {turn['role']}", fg="cyan"))
+        click.echo(turn["text"])
+    finally:
+        manager.close()
+
+
+# ---------------------------------------------------------------------------
 # 多轮对话（分级记忆）
 # ---------------------------------------------------------------------------
 @cli.command('chat')
@@ -421,7 +480,7 @@ def agent_cmd(question, session_id, model, max_steps, memory_backend, mode):
     try:
         answer = pipeline.ask_agent(
             question, session_id=session_id, model=model, max_steps=max_steps,
-            memory=memory, mode=mode,
+            memory=memory, mode=mode, on_step=show,
         )
     finally:
         memory.close()

@@ -23,11 +23,16 @@ DEFAULT_SESSIONS_DIR = (
     Path(__file__).resolve().parents[2] / "data" / "stock_data" / "memory" / "sessions"
 )
 
-_SUMMARY_SYSTEM = """你是对话摘要器。把给定的历史对话压缩成不超过 150 字的中文摘要。
+_SUMMARY_SYSTEM = """你在维护一段多轮财报问答的滚动摘要（用于后续提问时快速回忆早期内容）。
+输入是「上一版摘要」+「刚离开窗口的早期原文」，每条原文带 [msg-NNN] 编号。
+
 要求：
-1. 保留用户关注的公司、指标、期间、具体数字与结论；
-2. 保留尚未解决的追问意图；
-3. 只输出摘要正文，不要加「摘要：」之类前缀。"""
+1. 两句以内，不超过 150 字；
+2. 逐字保留关键标识符及其对应对象：公司名、指标名、期间/报告期、绝对数字、单位、页码；
+3. 合并重复信息，不要罗列寒暄与工具调用过程；
+4. 同一事实出现明确修正时，用最新表述替换旧表述（例如「时间从 14:00 改到 16:00」只保留 16:00）；
+5. 待确认事项只记录原文明示「仍待确认」的内容，不要把已答完的问题留成待办；
+6. 只输出摘要正文，不要加「摘要：」前缀，也不要输出编号清单（编号由系统附加）。"""
 
 
 class MemoryManager:
@@ -41,6 +46,7 @@ class MemoryManager:
         summarize: bool = True,
         sessions_dir: Optional[Path] = None,
         model: Optional[str] = None,
+        summary_batch: int = 2,
     ) -> None:
         self.store = store if store is not None else build_memory_store(prefer)
         self.max_turns = max_turns
@@ -50,6 +56,8 @@ class MemoryManager:
         self.sessions_dir = Path(sessions_dir) if sessions_dir else DEFAULT_SESSIONS_DIR
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         self.model = model
+        # 攒够多少条被挤出的消息才调一次摘要（逐条折叠会让 8 轮对话触发 12 次调用）
+        self.summary_batch = max(1, int(summary_batch))
         self._sessions: Dict[str, ShortTermMemory] = {}
         # 每个会话最近一次讨论的公司：用于解析「那毛利率呢？」这类省略主语的追问
         self._companies: Dict[str, str] = {}
@@ -73,6 +81,7 @@ class MemoryManager:
             if isinstance(mem, ShortTermMemory):
                 mem.max_turns = self.max_turns
                 mem.max_tokens = self.max_tokens
+                mem.fold_batch = self.summary_batch
                 mem.summarizer = self._summarize if self.summarize else None
             self._sessions[session_id] = mem
             meta = self._meta_path(session_id)
@@ -86,11 +95,17 @@ class MemoryManager:
         return self._sessions[session_id]
 
     def _summarize(self, old_summary: str, evicted: List[Turn]) -> str:
-        """用 LLM 把被挤出的轮次折进滚动摘要（失败时退回抽取式）。"""
+        """增量折叠：只把「刚离开窗口」的原文并进上一版摘要。
+
+        参考 ``reference/Agent记忆怎样形成/05_summary_with_sources.py``：请求里只带
+        上一版摘要 + 新增早期原文（各自带 ``msg-NNN`` 编号），不重发全部历史，
+        因此每次折叠的成本是常量，与对话轮数无关。
+        """
         history = "\n".join(
-            f"{'用户' if t.role == 'user' else '助手'}：{t.text[:400]}" for t in evicted
+            f"[{t.msg_id or 'msg-???'}] {'用户' if t.role == 'user' else '助手'}：{t.text[:400]}"
+            for t in evicted
         )
-        prompt = f"【已有摘要】{old_summary or '（无）'}\n\n【新增对话】\n{history}"
+        prompt = f"【上一版摘要】{old_summary or '（无）'}\n\n【新增早期原文】\n{history}"
         text = llm_chat(
             [
                 {"role": "system", "content": _SUMMARY_SYSTEM},
@@ -149,7 +164,9 @@ class MemoryManager:
                 "session_id": session_id,
                 "turns_in_window": len(session.recent()),
                 "turns_folded": session.evicted_count,
+                "turns_archived": len(session.archive),
                 "summary_chars": len(session.summary),
+                "source_ids": session.source_ids(),
                 "injected_tokens": injected,
                 "naive_tokens": naive,
             },
@@ -169,18 +186,27 @@ class MemoryManager:
         session = self.session(session_id)
         session.add("user", question)
         session.add("assistant", answer)
+        # 本轮两条消息的原文编号：长期记忆带上它，召回时可回溯短期归档
+        user_id, answer_id = (t.msg_id for t in session.last(2))
 
         indexed = 0
         try:
             indexed = self.store.index_turns(
                 session_id,
                 [
-                    {"role": "user", "text": question, "kind": "turn", "company": company},
+                    {
+                        "role": "user",
+                        "text": question,
+                        "kind": "turn",
+                        "company": company,
+                        "msg_id": user_id,
+                    },
                     {
                         "role": "assistant",
                         "text": answer,
                         "kind": "turn",
                         "company": company,
+                        "msg_id": answer_id,
                     },
                 ],
             )
@@ -200,8 +226,21 @@ class MemoryManager:
             "indexed": indexed,
             "turns_in_window": len(session.recent()),
             "turns_folded": session.evicted_count,
+            "turns_archived": len(session.archive),
             "summary": session.summary,
+            "msg_ids": [user_id, answer_id],
+            "summary_sources": session.source_ids(),
         }
+
+    # ------------------------------------------------------------------
+    # 回溯：按原文编号取回原始消息
+    # ------------------------------------------------------------------
+    def get_message(self, session_id: str, msg_id: str) -> Optional[Dict]:
+        """按 ``msg-NNN`` 取回原文；编号不存在返回 None。"""
+        turn = self.session(session_id).get_message(msg_id)
+        if turn is None:
+            return None
+        return turn.to_dict()
 
     # ------------------------------------------------------------------
     # 观测 / 维护

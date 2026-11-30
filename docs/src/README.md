@@ -1,8 +1,8 @@
 # `src/` 模块文档索引
 
 > 面向：第一次接触本仓库、或要改动 `src/` 下某个模块的开发者。
-> 覆盖：`src/` 下全部 30 个功能模块（另有 12 个 `__init__.py`），共 42 个 Python 文件 / 10152 行，每个模块一份独立分析文档（31 份，含 `__init__.md`）+ 1 份索引（本文件），共 32 份。
-> 最后更新：2026-11-30（新增 `agent/graph.py` 三层混合智能体（LangGraph 编排：反应式 / 协调层 / 深思熟虑）及对应文档；此前已取消 `src/ragcy/` 中间层，并新增 `memory/`（分级记忆）与 `evaluation/`（自动化评估））
+> 覆盖：`src/` 下全部 30 个功能模块（另有 12 个 `__init__.py`），共 42 个 Python 文件 / 10452 行，每个模块一份独立分析文档（31 份，含 `__init__.md`）+ 1 份索引（本文件），共 32 份。
+> 最后更新：2026-11-30（记忆升级为「带原文编号的摘要」：摘要只当索引、`msg-NNN` 可回溯归档原文，新增 `memory show/msg` 命令；此前已新增 `agent/graph.py` 三层混合智能体、取消 `src/ragcy/` 中间层、新增 `memory/` 与 `evaluation/`）
 
 本目录是「一个脚本一个 md」的产物：每份文档只讲一个模块，骨架统一为
 **§0 一句话定位（含 ASCII 数据流图）→ §1 模块职责 → §2 关键类与函数详解 → §3 数据流 → §4 依赖与配置 → §5 调用关系 → §6 注意事项 / 坑 → §7 最小使用示例**。
@@ -13,7 +13,7 @@
 | 模块 | 行数 | 一句话定位 | 文档 |
 |---|---|---|---|
 | `src/__init__.py` | 0 | 包标记，使 `from xxx import yyy` 成立 | [__init__.md](__init__.md) |
-| `src/cli.py` | 394 | Click 命令层：13 个顶层命令 + `kb-version` 3 子命令 + `eval` 2 子命令，只做参数解析与配置覆写 | [cli.md](cli.md) |
+| `src/cli.py` | 506 | Click 命令层：14 个顶层命令 + `kb-version` 3 子命令 + `eval` 2 子命令 + `memory` 2 子命令，只做参数解析与配置覆写 | [cli.md](cli.md) |
 | `src/pipeline.py` | 688 | 总编排：`PipelineConfig` 路径派生 + 增量状态机 + 各阶段方法 | [pipeline.md](pipeline.md) |
 | `src/parsing/docling_parser.py` | 559 | 解析路径 A：Docling 本地解析 PDF → 结构化 JSON | [pdf_parsing.md](parsing/docling_parser.md) |
 | `src/parsing/mineru_parser.py` | 385 | 解析路径 B：MinerU 云端解析（本地 PDF 直传，无 OSS） | [pdf_mineru.md](parsing/mineru_parser.md) |
@@ -26,9 +26,9 @@
 | `src/indexing/ingestion.py` | 214 | 建公司级两类索引：FAISS 向量库 + BM25 库（content / Doc2Query 增强） | [ingestion.md](indexing/ingestion.md) |
 | `src/retrieval/hybrid.py` | 480 | 三路检索：向量 / BM25（content 或 `_aug`）/ RRF 混合 | [retrieval.md](retrieval/hybrid.md) |
 | `src/retrieval/reranking.py` | 385 | 检索结果重排（LLM 打分 + distance 加权） | [reranking.md](retrieval/reranking.md) |
-| `src/memory/short_term.py` | 203 | 短期记忆：轮次窗口 + token 预算双约束，超限折叠成摘要 | [short_term.md](memory/short_term.md) |
-| `src/memory/long_term.py` | 437 | 长期记忆：Elasticsearch / SQLite FTS5 双后端，ES 不可用自动降级 | [long_term.md](memory/long_term.md) |
-| `src/memory/manager.py` | 241 | 记忆编排：短期 + 长期 + 会话持久化，产出注入块与 token 账本 | [manager.md](memory/manager.md) |
+| `src/memory/short_term.py` | 325 | 短期记忆：轮次窗口 + token 预算双约束；超限折叠成摘要，摘要带 `msg-NNN` 原文编号可回溯 | [short_term.md](memory/short_term.md) |
+| `src/memory/long_term.py` | 483 | 长期记忆：Elasticsearch / SQLite FTS5 双后端，ES 不可用自动降级 | [long_term.md](memory/long_term.md) |
+| `src/memory/manager.py` | 280 | 记忆编排：短期 + 长期 + 会话持久化，产出注入块与 token 账本 | [manager.md](memory/manager.md) |
 | `src/evaluation/metrics.py` | 105 | 检索指标：Hit@k / MRR / NDCG / Recall，页码级对齐 | [metrics.md](evaluation/metrics.md) |
 | `src/evaluation/dataset.py` | 138 | 评估集构建：从 Doc2Query 问题分层抽样，gold 用 `(sha1, page)` | [dataset.md](evaluation/dataset.md) |
 | `src/evaluation/runner.py` | 196 | 评估执行器：6 种检索配置对比，产出 Markdown + JSON 报告 | [runner.md](evaluation/runner.md) |

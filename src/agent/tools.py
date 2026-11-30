@@ -47,6 +47,11 @@ class ToolBox:
         self.memory = memory
         self._retriever = None
         self._trace: List[Dict[str, Any]] = []
+        # 当前会话：由 FinancialAgent.run 注入，供 recall_memory 按 msg-NNN 回溯原文
+        self.session_id = "default"
+
+    def set_session(self, session_id: Optional[str]) -> None:
+        self.session_id = session_id or "default"
 
     # ---------- 内部 ----------
     @property
@@ -134,12 +139,29 @@ class ToolBox:
             reports[company] = {"chunks": len(chunks), "reports": files}
         return _dump({"databases": databases, "companies": reports})
 
-    def recall_memory(self, query: str, top_k: int = 3) -> str:
+    def recall_memory(self, query: str = "", top_k: int = 3, msg_id: str = "") -> str:
         if self.memory is None:
             return _dump({"error": "本次会话未启用长期记忆"})
+        if msg_id:
+            turn = self.memory.get_message(self.session_id, msg_id)
+            if turn is None:
+                return _dump({"error": f"会话 {self.session_id} 中没有编号 {msg_id}"})
+            return _dump({"msg_id": msg_id, "role": turn.get("role"), "text": turn.get("text")})
         hits = self.memory.store.search(query, top_k=max(1, min(int(top_k), 8)))
         return _dump(
-            {"query": query, "hits": [{"role": h.role, "score": round(h.score, 3), "text": h.text[:300]} for h in hits]}
+            {
+                "query": query,
+                "hits": [
+                    {
+                        "msg_id": h.msg_id,
+                        "role": h.role,
+                        "score": round(h.score, 3),
+                        "text": h.text[:300],
+                    }
+                    for h in hits
+                ],
+                "note": "msg_id 是当时的原文编号，可在会话归档中回溯",
+            }
         )
 
     def knowledge_health(self, max_chunks: int = 20) -> str:
@@ -229,14 +251,17 @@ class ToolBox:
             ),
             ToolSpec(
                 name="recall_memory",
-                description="从长期记忆（历史对话，ES/SQLite）中召回相关片段，用于回答『我之前问过什么』这类跨会话问题。",
+                description=(
+                    "从长期记忆（历史对话）召回相关片段；也可传 msg_id 按编号回溯本轮会话的原文。"
+                    "摘要里出现的 msg-NNN 编号可用它取回原话核对。"
+                ),
                 parameters={
                     "type": "object",
                     "properties": {
-                        "query": {"type": "string", "description": "检索式"},
+                        "query": {"type": "string", "description": "检索式（按 msg_id 回溯时可省略）"},
                         "top_k": {"type": "integer", "description": "返回条数，默认 3"},
+                        "msg_id": {"type": "string", "description": "原文编号，如 msg-003"},
                     },
-                    "required": ["query"],
                 },
                 func=wrap("recall_memory", self.recall_memory),
             ),

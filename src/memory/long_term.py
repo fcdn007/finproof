@@ -56,6 +56,7 @@ _IK_MAPPING = {
         "properties": {
             "session_id": {"type": "keyword"},
             "turn_id": {"type": "keyword"},
+            "msg_id": {"type": "keyword"},
             "ts": {"type": "date"},
             "role": {"type": "keyword"},
             "kind": {"type": "keyword"},
@@ -87,6 +88,7 @@ class MemoryHit:
     session_id: str = ""
     role: str = ""
     ts: float = 0.0
+    msg_id: str = ""
     meta: Dict = field(default_factory=dict)
 
     def to_dict(self) -> Dict:
@@ -96,6 +98,7 @@ class MemoryHit:
             "session_id": self.session_id,
             "role": self.role,
             "ts": self.ts,
+            "msg_id": self.msg_id,
             "meta": self.meta,
         }
 
@@ -194,6 +197,7 @@ class ElasticsearchMemoryStore(MemoryStore):
             doc = {
                 "session_id": session_id,
                 "turn_id": turn.get("turn_id") or f"{session_id}-{int(time.time() * 1000)}-{count}",
+                "msg_id": turn.get("msg_id", ""),
                 "ts": _epoch_millis(turn.get("ts")),
                 "role": turn.get("role", "user"),
                 "kind": turn.get("kind", "turn"),
@@ -264,6 +268,7 @@ class ElasticsearchMemoryStore(MemoryStore):
                     session_id=src.get("session_id", ""),
                     role=src.get("role", ""),
                     ts=float(src.get("ts") or 0) / 1000.0,  # ES 存毫秒，对外统一秒
+                    msg_id=src.get("msg_id", ""),
                     meta={"kind": src.get("kind", "turn")},
                 )
             )
@@ -324,6 +329,10 @@ class SQLiteMemoryStore(MemoryStore):
                 "CREATE TABLE IF NOT EXISTS memory ("
                 "tokens TEXT, text TEXT, session_id TEXT, role TEXT, ts REAL, kind TEXT)"
             )
+        # FTS5 虚拟表不支持 ADD COLUMN，编号放侧表按 rowid 关联
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS memory_ids (rowid INTEGER PRIMARY KEY, msg_id TEXT)"
+        )
         self._conn.commit()
 
     def available(self) -> bool:
@@ -343,16 +352,26 @@ class SQLiteMemoryStore(MemoryStore):
                     turn.get("role", "user"),
                     float(turn.get("ts") or time.time()),
                     turn.get("kind", "turn"),
+                    turn.get("msg_id", ""),
                 )
             )
         if not rows:
             return 0
-        self._conn.executemany(
-            "INSERT INTO memory (tokens, text, session_id, role, ts, kind) VALUES (?,?,?,?,?,?)",
-            rows,
-        )
+        written = 0
+        for row in rows:
+            cursor = self._conn.execute(
+                "INSERT INTO memory (tokens, text, session_id, role, ts, kind) VALUES (?,?,?,?,?,?)",
+                row[:6],
+            )
+            msg_id = row[6] if len(row) > 6 else ""
+            if msg_id:
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO memory_ids (rowid, msg_id) VALUES (?,?)",
+                    (cursor.lastrowid, msg_id),
+                )
+            written += 1
         self._conn.commit()
-        return len(rows)
+        return written
 
     def search(self, query: str, session_id: Optional[str] = None, top_k: int = 5) -> List[MemoryHit]:
         tokens = tokenize_for_bm25(query)
@@ -360,7 +379,7 @@ class SQLiteMemoryStore(MemoryStore):
             return []
         if self._fts:
             match = " OR ".join(f'"{t}"' for t in tokens)
-            sql = "SELECT text, session_id, role, ts, kind, bm25(memory) AS s FROM memory WHERE memory MATCH ?"
+            sql = "SELECT rowid, text, session_id, role, ts, kind, bm25(memory) AS s FROM memory WHERE memory MATCH ?"
             params: List = [match]
             if session_id:
                 sql += " AND session_id = ?"
@@ -373,7 +392,7 @@ class SQLiteMemoryStore(MemoryStore):
                 rows = []
         else:
             like = f"%{query[:40]}%"
-            sql = "SELECT text, session_id, role, ts, kind, 0 FROM memory WHERE text LIKE ?"
+            sql = "SELECT rowid, text, session_id, role, ts, kind, 0 FROM memory WHERE text LIKE ?"
             params = [like]
             if session_id:
                 sql += " AND session_id = ?"
@@ -381,17 +400,32 @@ class SQLiteMemoryStore(MemoryStore):
             sql += " LIMIT ?"
             params.append(top_k)
             rows = self._conn.execute(sql, params).fetchall()
+        msg_ids = self._msg_ids([r[0] for r in rows])
         return [
             MemoryHit(
-                text=r[0],
-                score=float(-(r[5] or 0.0)),
-                session_id=r[1] or "",
-                role=r[2] or "",
-                ts=float(r[3] or 0.0),
-                meta={"kind": r[4] or "turn"},
+                text=r[1],
+                score=float(-(r[6] or 0.0)),
+                session_id=r[2] or "",
+                role=r[3] or "",
+                ts=float(r[4] or 0.0),
+                msg_id=msg_ids.get(r[0], ""),
+                meta={"kind": r[5] or "turn"},
             )
             for r in rows
         ]
+
+    def _msg_ids(self, rowids: List[int]) -> Dict[int, str]:
+        """批量取 rowid → msg_id 映射（编号侧表）。"""
+        if not rowids:
+            return {}
+        marks = ",".join("?" * len(rowids))
+        try:
+            rows = self._conn.execute(
+                f"SELECT rowid, msg_id FROM memory_ids WHERE rowid IN ({marks})", rowids
+            ).fetchall()
+        except sqlite3.Error:
+            return {}
+        return {int(r[0]): r[1] or "" for r in rows}
 
     def count(self) -> int:
         try:
@@ -400,9 +434,21 @@ class SQLiteMemoryStore(MemoryStore):
             return 0
 
     def delete_session(self, session_id: str) -> int:
-        cur = self._conn.execute("DELETE FROM memory WHERE session_id = ?", (session_id,))
-        self._conn.commit()
-        return cur.rowcount or 0
+        try:
+            rowids = [
+                int(r[0])
+                for r in self._conn.execute(
+                    "SELECT rowid FROM memory WHERE session_id = ?", (session_id,)
+                ).fetchall()
+            ]
+            self._conn.execute("DELETE FROM memory WHERE session_id = ?", (session_id,))
+            if rowids:
+                marks = ",".join("?" * len(rowids))
+                self._conn.execute(f"DELETE FROM memory_ids WHERE rowid IN ({marks})", rowids)
+            self._conn.commit()
+            return len(rowids)
+        except sqlite3.Error:
+            return 0
 
     def close(self) -> None:
         try:

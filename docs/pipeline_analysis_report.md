@@ -2,7 +2,7 @@
 
 > 面向：需要快速理解本项目「PDF 年报 → RAG 问答」流水线、并能动手运行/修改的开发者。
 > 覆盖：`src/pipeline.py`（主调度器，**713 行**）及其调用的上下游模块、CLI、配置、数据流、密钥依赖，以及 review 发现的缺陷与当前修复状态（见 §6）。
-> 最后更新：2026-11-30，新增**三层混合智能体**（`src/agent/graph.py`，LangGraph 编排：协调层路由 + 反应式快答 + 深思熟虑多步研究），见 §6.26 / §6.27；此前已完成目录重构（`src/` 子包 + `src/cli.py`）、切片版本 A/B 对比、分级记忆与自动化评估。
+> 最后更新：2026-11-30，记忆升级为**带原文编号的摘要**（参考 `reference/Agent记忆怎样形成/05_summary_with_sources.py`：摘要只当索引、`msg-NNN` 可回溯归档原文，见 §6.28）；此前已完成三层混合智能体（§6.26 / §6.27）、目录重构、切片版本 A/B 对比、分级记忆与自动化评估。
 
 ---
 
@@ -198,6 +198,7 @@ parse_pdf_reports → PDFParser(docling) → 01_parsed_reports/*.json
 | `kb-version create/list/compare` | `src.versioning.ChunkVersionManager`（不进 Pipeline） | ✅ 新增。切片版本管理：`create <id> --chunk-size/--chunk-overlap [--build-vector]` 生成快照；`list` 列出；`compare <A> <B> [--top-k] [--company] [--mode bm25\|hybrid] [--skip-retrieval]` 输出统计 + 检索差异报告到 `databases/versions/comparisons/` |
 | `chat` | `Pipeline.answer_conversation` + `MemoryManager` | ✅ 新增。多轮对话（分级记忆）：`--session/--company/--kind/--max-turns/--max-tokens/--long-term-k/--memory-backend [auto\|es\|sqlite]/--no-summary`，交互式 REPL，每轮打印「窗口 / 折叠 / 注入 token（朴素全量约 N）」与引用 |
 | `eval build` | `evaluation.dataset.build_eval_set` | ✅ 新增。从 Doc2Query 问题分层抽样构建评估集（`--sample/--seed/--per-chunk/--company`），gold 为来源页 `(sha1, page)` |
+| `memory show/msg` | `MemoryManager.session` / `get_message` | ✅ 新增。`memory show <session> [--backend] [--full]` 打印摘要、摘要覆盖的原文编号与窗口内外消息；`memory msg <session> msg-002` 按编号回溯一条原文 |
 | `agent <question>` | `Pipeline.ask_agent` → `agent.HybridAgent`（LangGraph 三层编排） | ✅ 新增。`--mode auto|reactive|deliberative`：auto 由协调层判定走快路还是慢路；reactive 强制 1–3 次工具调用即答；deliberative 强制拆子任务 → 逐个取证 → 汇总研究报告。另有 `--session`、`--model`、`--max-steps`、`--memory-backend`，逐节点打印执行轨迹 |
 | `eval run` | `evaluation.runner.EvalRunner` | ✅ 新增。多配置对比 Hit@k / MRR / NDCG / Recall（`--config` 可重复、`--top-k`、`--with-rerank`、`--langsmith`），报告落 `data/stock_data/evaluation/reports/` |
 
@@ -462,6 +463,34 @@ assess（协调层：1 次 JSON 调用判定 query_type / processing_mode）
 
 ---
 
+### 6.28 ✅（本次新增）记忆摘要带「原文编号」，摘要只当索引
+
+**动机**：6.23 的折叠摘要是「有损压缩」——一旦某条结论被压掉或压错，就再也查不回来。参考 `reference/Agent记忆怎样形成/05_summary_with_sources.py` 的做法：给每条消息分配会话内编号 `msg-001`、`msg-002`…，摘要里带上「原文编号」，完整原文留在归档里，需要时按编号回溯。
+
+**改动**（`src/memory/short_term.py` 203 → 325 行）：
+- `Turn` 新增 `msg_id`（第 47 行），写入时按追加顺序发号（`add()` 里 `f"msg-{self._next_index:03d}"`）。
+- `archive` 保留**全部**历史原文；`covered` 是显式计数器（已折叠条数），`pending` 是「已挤出窗口但还没攒够一批」的消息。
+- `context_block()` 渲染成三块：`【早期会话摘要】` → `【原文编号】msg-001、msg-002…（可用编号回溯原话）` → `【最近对话】[msg-005] 用户：…`，中间还可有 `【未折叠的早期对话】`。
+- 新增 `source_ids()`（191）、`get_message(msg_id)`（196）、`last(n)`；持久化增加 `covered` / `pending_ids` / `fold_batch` / `archive`，并兼容旧存档（无 `covered` 键时把窗口外全视为已折叠）。
+- `_fold` 失败时**保留上一版摘要**并记 `last_fold_error`，不再静默换成空摘要。
+
+**顺手修掉的两个效率问题**：
+1. 逐条折叠：8 轮对话实测触发 **12 次 LLM 调用**（每挤出 1 条消息调 1 次）。新增 `fold_batch`（默认 2，`ShortTermMemory.__init__` 第 92 行）与 `_flush_pending()`（126）：攒够 2 条才调一次，实测降到 **2 次**；攒批期间的消息以《未折叠的早期对话》留在 prompt 里，不丢信息。
+2. `src/llm/client.py` 的 `chat()` 之前完全依赖调用方提前 `load_dotenv()`，裸脚本/新入口一漏调就报「未配置 DASHSCOPE_API_KEY」（本次就是先踩到、摘要静默退回抽取式）。新增 `ensure_env()`（第 25 行，幂等），`chat()` 内部调用（95），三条入口（CLI / Streamlit / 裸脚本）都不再需要各自记得加载。
+
+**长期记忆也带上了编号**（`src/memory/long_term.py` 401 → 483 行）：`MemoryHit.msg_id` 字段，ES mapping 加 `msg_id: keyword`，写入与检索都带；SQLite 侧因 **FTS5 虚拟表不能 `ALTER TABLE ADD COLUMN`**，改为旁表 `memory_ids(rowid INTEGER PRIMARY KEY, msg_id TEXT)` 按 rowid 关联（`delete_session` 同步清理）。
+
+**新增 CLI**（`src/cli.py` 447 → 506 行）：`memory show <session> [--backend] [--full]`（294）、`memory msg <session> <msg_id>`（335）。Agent 的 `recall_memory` 工具（`src/agent/tools.py:137`）返回也带 `msg_id`（146）。
+
+**实测**：
+- 摘要质量：4 轮对话后摘要为「中芯国际2024年营业收入为578.0亿元人民币，来源华泰证券第9页利润表。」——**只保留最新修正值**（原 577.96 已被替换）、标识符（公司/指标/数字/页码）逐字保留。
+- 编号回溯：`source_ids()` = `msg-001…msg-004`，`memory msg src-demo msg-002` 打回原文「577.96亿元人民币，来自华泰证券第9页。」
+- 攒批：4 轮 8 条消息、`fold_batch=2` → 摘要调用 **2 次**（`[['msg-001','msg-002'], ['msg-003','msg-004']]`）。
+- 持久化往返：`covered` / `pending` / `archive` 全部一致。
+- 端到端两轮（`ask_agent`，reactive）：Q1「2024年营业收入？」→ 57,796 百万元（577.96 亿元）；Q2「那毛利率呢？」→ **18.0%**，追问补全与记忆注入正常。
+- 8 轮真实对话（`max_turns=4`）：token 累计 **970 → 796，省 17.9%**（答案越短省得越少，长回答场景收益更明显）；摘要已把 12 条原文压成一句话且纠正后的 578.0 覆盖了旧的 577.96。
+- Agent 侧可回溯：`ToolBox.recall_memory(msg_id="msg-001")` 直接取回原话（`src/agent/tools.py:137`，session 由 `FinancialAgent.run` 注入）；不传 `msg_id` 时仍走长期记忆检索。
+
 ## 7. 环境与密钥依赖（本机已排查）
 
 | 依赖 | 用途 | 状态 |
@@ -570,7 +599,7 @@ print(ans)
 | 增量构建机制 | `src/pipeline.py:204-269` |
 | 配置预设 | `src/pipeline.py:448-483` |
 | `__main__` 一键跑通 | `src/pipeline.py:490-507` |
-| CLI | `src/cli.py:18-447`（含 `kb-version` 202–289、`chat` 292–341、`eval` 343–394、`agent` 396–447） |
+| CLI | `src/cli.py:18-506`（含 `kb-version`、`chat`、`eval`、`agent`、`memory` 组：`show` 303 / `msg` 335） |
 | Docling 解析 | `src/parsing/docling_parser.py`（`PDFParser`、`parse_and_export`、`parse_and_export_parallel`、`assemble_metainfo`） |
 | MinerU 解析（默认，本地 PDF 上传，无 OSS） | `src/parsing/mineru_parser.py`（`parse_pdf`、`check_credentials`、`apply_upload_urls`、`upload_file`、`wait_for_batch`、`_split_pdf_by_pages`）；调度在 `src/pipeline.py` 的 `parse_pdf_reports` / `parse_pdf_reports_mineru` |
 | 分块 | `src/chunking/splitter.py`（`TextSplitter.split_markdown_reports`） |
@@ -589,7 +618,7 @@ print(ans)
 | 对话知识沉淀 | `src/knowledge/distillation.py`（`extract_knowledge_from_turn`、`_merge_by_type`、`distill_answers`、`DialogueKnowledgeStore`）；详见 `docs/src/dialogue_distillation.md` |
 | 知识库健康度检查 | `src/knowledge/health.py`（`load_chunks`、`KnowledgeBaseHealthChecker`、`get_health_level`、`write_report`）；详见 `docs/src/health_check.md` |
 | 切片版本 A/B 对比 | `src/knowledge/versioning.py`（`ChunkVersionManager.create` 98、`compare_statistics` 262、`compare_retrieval` 324、`write_report` 397）；CLI 在 `src/cli.py:202-289`；详见 `docs/src/versioning.md` |
-| 分级记忆（短期） | `src/memory/short_term.py`（`ShortTermMemory`、`_evict`、`_fold`、`_extractive_summary`）；详见 `docs/src/memory/short_term.md` |
+| 分级记忆（短期） | `src/memory/short_term.py`（`ShortTermMemory`、`_evict`、`_flush_pending` 126、`_fold`、`source_ids` 191、`get_message` 196、`_extractive_summary`）；摘要带 `msg-NNN` 原文编号，可回溯 `archive`；详见 `docs/src/memory/short_term.md` |
 | 分级记忆（长期） | `src/memory/long_term.py`（`ElasticsearchMemoryStore`、`SQLiteMemoryStore`、`build_memory_store`）；详见 `docs/src/memory/long_term.md` |
 | 分级记忆（编排） | `src/memory/manager.py`（`MemoryManager.build_context`、`record_turn`、`stats`）；多轮入口 `src/qa/processor.py` 的 `answer_conversation`、`src/pipeline.py` 的 `answer_conversation`、`src/cli.py` 的 `chat` |
 | 自动化评估 | `src/evaluation/`（`metrics.hit_at_k`、`dataset.build_eval_set`、`runner.EvalRunner`、`tracing.push_eval_report`）；详见 `docs/src/evaluation/` |

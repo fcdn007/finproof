@@ -14,7 +14,28 @@ import json
 import os
 import re
 import time
+from pathlib import Path
 from typing import Dict, List, Optional
+
+from dotenv import load_dotenv
+
+_ENV_LOADED = False
+
+
+def ensure_env() -> None:
+    """确保项目根目录的 .env 已载入（幂等）。
+
+    各模块历史上都是在自己的构造函数里 `load_dotenv()`，裸脚本/新增入口一旦漏调，
+    `chat()` 就会报「未配置 DASHSCOPE_API_KEY」。这里在真正调用前兜一次，
+    与 `src/llm/api.py`、`src/retrieval/hybrid.py` 的做法一致。
+    """
+    global _ENV_LOADED
+    if _ENV_LOADED:
+        return
+    root = Path(__file__).resolve().parents[2]
+    load_dotenv(root / ".env")
+    load_dotenv()  # 兼容从项目根目录启动的情况
+    _ENV_LOADED = True
 
 # 默认对话模型：qwen-plus（qwen-turbo 在本项目账号下长期 Throttling.RateQuota）
 DEFAULT_CHAT_MODEL = "qwen-plus"
@@ -71,6 +92,7 @@ def chat(
     """调用 dashscope 的 qwen 模型，返回 assistant 文本；429 / 5xx 指数退避重试。"""
     import dashscope
 
+    ensure_env()
     api_key = os.getenv("DASHSCOPE_API_KEY")
     if not api_key:
         raise RuntimeError("未配置 DASHSCOPE_API_KEY，请在项目根目录的 .env 中添加该键")

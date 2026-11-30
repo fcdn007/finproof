@@ -224,8 +224,8 @@ question + session_id + mode
 
 | 调用方 | 位置 | 方式 |
 |---|---|---|
-| `Pipeline.ask_agent` | `src/pipeline.py:612–635` | `from agent import HybridAgent`（`:630`）→ `HybridAgent(self, model=model, max_steps=max_steps, memory=manager)`（`:634`）→ `agent.run(question, session_id=session_id, mode=mode)`（`:635`） |
-| CLI `agent` 命令 | `src/cli.py:396–443` | `agent_cmd(...)` 定义在 `:404`；`:422–425` 调 `ask_agent(..., mode=mode)`；`:411–419` 定义 `show(step)` 但因组件不暴露 `on_step` 而未实际接入；`:429–435` 打印 `trace`；`:436–439` 打印模型/路由/工具数/耗时；`:441–443` 打印记忆统计 |
+| `Pipeline.ask_agent` | `src/pipeline.py:612–636` | `on_step=None` 形参（`:620`）→ `from agent import HybridAgent`（`:631`）→ `HybridAgent(...)`（`:635`）→ `agent.run(..., on_step=on_step)`（`:636`） |
+| CLI `agent` 命令 | `src/cli.py:455–502` | `agent_cmd(...)` 定义在 `:463`；`:481–484` 调 `ask_agent(..., mode=mode, on_step=show)`；`show(step)` 定义在 `:470–478`（每步打印工具名/参数/耗时 + 结果前 300 字）；`:488–494` 打印 `trace`；`:496–499` 打印模型/路由/工具数/耗时；`:500–502` 打印记忆统计 |
 | Streamlit | `app_streamlit.py:43–57`、`:103–110`、`:142–164` | `render_trace` 渲染三层轨迹（`:43–57`）；侧栏四档（Agent 自动 / 反应式 / 深思熟虑 / 固定流水线）映射成 `agent_mode`（`:103–110`）；`:151–154` 调 `ask_agent(..., mode=agent_mode)`，`:155–158` 把每个 trace 写进 `st.status` |
 | 包导出 | `src/agent/__init__.py:8`、`:12` | `from agent.graph import MODES, HybridAgent`，并把两者放进 `__all__` |
 
