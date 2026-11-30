@@ -1,0 +1,228 @@
+# planner.py 分析报告
+
+> 面向：要调 Agent 的步数 / 模型 / 温度、改系统提示词，或排查「模型不查库直接答」「工具明明报错却给了答案」「多轮追问答非所问」的开发者。
+> 覆盖：`src/agent/planner.py`（201 行），以及它驱动的 `ToolBox`（`src/agent/tools.py`）与 `MemoryManager`（`src/memory/`）。
+> 最后更新：2026-11-30
+
+## 0. 一句话定位
+
+用 DashScope 的 OpenAI 兼容端点 + `function calling`，把问题交给 `qwen-plus` 自己决定「查什么、查几次、怎么答」，最多 6 步；每步执行工具并把结果作为 `role="tool"` 消息回填，工具报错追加一条 system 级纠偏提醒，最后连同决策轨迹与记忆统计一起返回。
+
+```
+question + session_id
+   │
+   ├─ _system_messages(): SYSTEM_PROMPT（规则 0–7）+ 记忆块（标注「过去说过的话，不是知识库事实」）
+   ▼
+for step in 1..max_steps:
+   chat.completions.create(model, messages, tools=6, tool_choice="auto")
+     ├─ 无 tool_calls → final_text = content；break
+     └─ 有 tool_calls → assistant 消息（含 tool_calls）落 messages
+           for call: tool_map[name](**json.loads(args))
+                       └─ 结果含 "error" → 追加 system「修正参数重试一次…不得用记忆作答」
+   ▼
+全部工具调用都失败 → final_text 覆盖为「知识库检索失败，无法作答…」
+   ▼
+record_turn(session_id, question, final_text) → {final_answer, steps, model, elapsed, memory}
+```
+
+## 1. 模块职责
+
+**是什么**
+
+- **规划循环执行器**（`:112–179`）：一次 `create` = 一次决策；有 `tool_calls` 就继续，没有就收尾。没有额外的规划阶段，规划就是模型本身。
+- **工具契约的持有者**：`tools` 来自 `ToolBox.specs()`（`:101–102`），`tool_map` 负责名字到函数的派发（`:103`），系统提示词写定工具的使用顺序（`:18–30`）。
+- **失败守卫**：结果含 `"error"` 时追加重试提醒（`:168–177`）；整轮全部调用失败时覆盖答案（`:181–186`），避免把「检索失败」伪装成「没有数据」。
+- **记忆边界**：开头把记忆块注入 system（`:70–91`），结尾把这一轮写回记忆（`:195–200`）。
+
+**不是什么**
+
+- 不是 Agent 框架：没有工具注册中心、没有 planner/executor 分层、没有反思或重规划、没有并行工具调用、没有流式（不传 `stream=True`）。
+- 不实现工具，也不校验业务答案：检索在 `src/agent/tools.py`，页码校验在 `src/qa/processor.py`。
+- 不重试 API 调用：`chat.completions.create`（`:113–119`）的任何异常（超时 / 限流 / 鉴权）直接抛给调用方；CLI 只在 `finally` 里关记忆（`src/cli.py:424–425`），Streamlit 兜底成 `answer = {"final_answer": "-"}`（`app_streamlit.py:147–149`）。
+- 不是无状态：`_client` 缓存在实例上（`:53`），`steps` 随返回值带走（可能很大，见 §6.14）。
+
+**对外符号**
+
+| 符号 | 行号 | 职责 |
+|---|---|---|
+| `COMPATIBLE_BASE_URL` | 15 | DashScope 兼容模式端点 |
+| `DEFAULT_AGENT_MODEL` | 16 | `DASHSCOPE_CHAT_MODEL` 或 `qwen-plus` |
+| `SYSTEM_PROMPT` | 18–30 | 7 条工作规则，决定工具调用策略与口径 |
+| `FinancialAgent` | 33 | Agent 主体 |
+| `FinancialAgent.__init__` | 36–53 | 模型三级回退、步数夹取、ToolBox/记忆装配 |
+| `FinancialAgent.client` | 56–65 | 懒建 `OpenAI` 客户端（`timeout=180`） |
+| `FinancialAgent._tool_map` | 67–68 | 工具名 → 函数（**死代码**，`run` 不用） |
+| `FinancialAgent._system_messages` | 70–91 | `SYSTEM_PROMPT` + 带免责声明的记忆块 |
+| `FinancialAgent.run` | 94–201 | 规划循环、工具执行、纠偏、记忆写回、返回结果 |
+
+## 2. 关键类与函数详解
+
+### 2.1 常量 — `:15–16`
+
+- `COMPATIBLE_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"`（`:15`）：只有兼容模式端点支持 OpenAI SDK 的 `tools` 参数；换成原生 DashScope SDK 的 URL 会 404。
+- `DEFAULT_AGENT_MODEL = os.getenv("DASHSCOPE_CHAT_MODEL") or "qwen-plus"`（`:16`）。真实生效链在 `:48`：`model or DASHSCOPE_AGENT_MODEL or DEFAULT_AGENT_MODEL`，即 **参数 > `DASHSCOPE_AGENT_MODEL` > `DASHSCOPE_CHAT_MODEL` > `qwen-plus`**。
+
+### 2.2 `SYSTEM_PROMPT` — `:18–30`
+
+一段总述（`:20`）+ 7 条规则（`:21–30`）：
+
+| 规则 | 行 | 内容 | 为什么需要 |
+|---|---|---|---|
+| 0 | 21 | 取证优先：涉及数字先调工具，**记忆块不能当事实** | 记忆注入后模型最容易犯的错 |
+| 1 | 22 | 路由：具体财务数字先 `search_reports`，碎片/单季/口径问题直接 `answer_question` | 两条路径成本差 200 倍 |
+| 2 | 23 | 不臆造：工具没给的一律「知识库中没有相关信息」 | 与规则 6 配合挡住训练记忆 |
+| 3 | 24 | 同一 `query` 最多查一次，别换写法反复调 | 6 步预算很容易被原地打转吃光 |
+| 4 | 25–26 | 结论 + 依据（报告/页码）+ 口径；**4Q24 ≠ 2024 全年**，单季 22.6% 不能当全年 18.6% | 库里同时有季度与年度口径，实测答错过 |
+| 5 | 27–28 | 工具回 `error` 时修正参数重试一次；`search` 不足以支撑结论就改用 `answer_question` | 毛利率问题就是靠这条走到 18.6% |
+| 6 | 29 | **严禁**用训练记忆代替知识库，包括「2024 年报尚未发布」「2025 一季报」这类断言 | 训练截止造成的事实性幻觉 |
+| 7 | 30 | 最多 6 步，够了就总结 | 与 `max_steps=6` 对齐（但提示词是写死的，见 §6.10） |
+
+注意规则 0 与规则 6 是两道不同防线：规则 0 管「注入的记忆」，规则 6 管「模型自己的参数记忆」。
+
+### 2.3 `__init__(pipeline, model=None, max_steps=6, temperature=0.2, memory=None, toolbox=None)` — `:36–53`
+
+- `:45` 函数内 `from agent.tools import ToolBox`，避免 `agent/__init__.py` 的循环导入。
+- `model` 三级回退（`:48`）；`max_steps` 夹到 `[1, 20]`（`:49`）；`temperature` 原样保存（`:50`），默认 0.2 让工具选择稳定。
+- `toolbox` 可注入（`:51`）：测试时传替身即可完全不碰检索；不传则用 `pipeline` + `memory` 现造一个。
+- `memory` 回退到 `toolbox.memory`（`:52`），所以 `FinancialAgent(pipeline, memory=m)` 和 `ToolBox(pipeline, memory=m)` 两种写法等价。
+
+### 2.4 `client` 属性 — `:56–65`
+
+- 懒 `from openai import OpenAI`（`:59`）；未装 SDK 时 `ImportError`，未配 key 时 `RuntimeError`（`:61–63`，提示写到项目根目录 `.env`）。
+- `OpenAI(base_url=COMPATIBLE_BASE_URL, api_key=api_key, timeout=180)`（`:64`）。180 秒是给 `answer_question` 这类长工具留的余量——实测单步 74.86 秒，默认 10 分钟会更稳但会让「卡住」更难暴露，180 是折中。
+- 客户端缓存在 `self._client`，同一 `FinancialAgent` 的多次 `run` 复用一个连接池。
+
+### 2.5 `_tool_map()` — `:67–68`
+
+一行字典推导 `{s.name: s.func for s in self.toolbox.specs()}`，但 **`run` 没有调用它**（`:101–103` 重新取了一次 specs 并自建 `tool_map`）。属于死代码，保留不影响行为，但改工具注册逻辑时改错地方不会有任何报错——这是它最危险的地方。
+
+### 2.6 `_system_messages(session_id, question) -> List[Dict]` — `:70–91`
+
+- 顺序：`[SYSTEM_PROMPT]`，有记忆时追加第二个 system 块（`:71`、`:79–90`）。
+- `memory is None` 直接返回（`:72–73`）；`build_context` 抛异常只打印并退回「无记忆」模式（`:74–78`），不阻断问答。
+- `ctx["block"]` 非空时加**显式免责声明**（`:84–86`）：「它是『过去说过的话』，不是知识库事实：其中的数字可能有误，任何数值结论都必须重新调用工具检索原文后再给出。」这条是踩坑后加的（见 §6.2）。
+- `block` 的来源是 `MemoryManager.build_context`：`【对话记忆】` + `【长期记忆（历史对话中检索到的事实）】` 两段（`src/memory/manager.py:133–143`），按 token 预算截断（`:144–160`）。
+
+### 2.7 `run(question, session_id="default", on_step=None, kind="string")` — `:94–201`
+
+`kind` 参数保留但**从未使用**（`:99`；见 §6.5），实际形态由模型选择的工具决定。
+
+1. **准备**（`:101–106`）：`specs = self.toolbox.specs()` → `schemas` → `tool_map`；`messages = self._system_messages(...) + [{"role": "user", "content": question}]`；`steps` 与 `started` 计时开始。
+2. **决策**（`:112–119`）：`for step in range(1, self.max_steps + 1)`；`self.client.chat.completions.create(model=self.model, messages=messages, tools=schemas, tool_choice="auto", temperature=self.temperature)`。`tool_choice="auto"` 是默认值，显式写上是为了表明「不强制调工具」。
+3. **收尾判定**（`:120–125`）：`msg = resp.choices[0].message`；`calls = getattr(msg, "tool_calls", None)`；无 `tool_calls` → `final_text = (msg.content or "").strip()`，`break`。
+4. **落 assistant 消息**（`:127–140`）：带 `tool_calls` 的 assistant 消息必须先入 `messages`，否则后面的 `role="tool"` 没有归属，OpenAI 协议会 400。每个 call 记 `{id, type: "function", function: {name, arguments}}`，`arguments` 原样保留（字符串）。
+5. **执行工具**（`:142–167`）：逐个 call 串行执行：
+   - `raw_args = call.function.arguments`（`:144`）；`json.loads` 失败时退化为 `{}`（`:146–148`），随后大概率以缺参调用 → `TypeError` → error JSON。
+   - `fn = tool_map.get(name)`，未知工具直接回 `{"error": "未知工具: ..."}`（`:150–152`）。**这条分支没有给 `elapsed` 赋值**（见 §6.7）。
+   - `try: result = fn(**args)`（`:156`）；`TypeError` 单独提示「参数错误」（`:157–158`），其它异常回 `{"error": "ExcType: ..."}`（`:159–160`）。注意工具层 `wrap` 已经把异常吞成 JSON，这里再包一层是因为 `tool_map` 里的函数也可能被替换成未包装版本。
+   - `step_info` 保存**完整** `result`、`seconds`（`:163`），并回调 `on_step(step_info)`（`:165–166`）——Streamlit 的实时进度依赖它。
+   - `messages.append({"role": "tool", "tool_call_id": call.id, "content": result})`（`:167`）。
+6. **纠偏**（`:168–177`）：`'"error"' in result`（子串判断）→ `messages.append({"role": "system", "content": "[系统提醒] 刚才的工具调用报错了：{result[:200]}。请修正参数重试一次；如果仍失败，直接回答“知识库检索失败”，不得使用模型自身记忆作答。"})`。这条 system 消息插在 tool 之后、下一次 `create` 之前，是「模型读到的最后一段话」，权重很高。
+7. **步数耗尽**（`:178–179`）：`for...else` 在没有 `break` 时触发，`final_text = "（达到最大步数仍未得出结论，请缩小问题范围后重试。）"`。
+8. **全失败覆盖**（`:181–186`）：`succeeded = [s for s in steps if '"error"' not in s["result"]]`；为空则 `final_text = f"知识库检索失败，无法作答（全部 {len(steps)} 次工具调用均报错）。\n\n原因：{first_err[:300]}"`。这挡住的是「工具全挂但模型仍编一个答案」。
+9. **组装返回**（`:188–194`）：`{"final_answer": final_text, "steps": steps, "model": self.model, "elapsed": round(time.time() - started, 2), "memory": None}`（`:188–194`）。
+10. **写回记忆**（`:195–200`）：`self.memory.record_turn(session_id, question, final_text)` + `stats()`；写失败只打印，不影响答案。
+
+## 3. 数据流（真实一轮）
+
+开发期实测（2026-11-30，`python main.py agent ...`，`qwen-plus`）：
+
+| 问题 | 工具调用 | 关键耗时 | 结果 |
+|---|---|---|---|
+| 知识库里有哪些公司？各有几份报告？ | `list_knowledge_base` ×1 | 整轮 2.9 s | 中芯国际 1 家公司 / 9 份报告 / 377 个分块 |
+| 中芯国际2024年营业收入是多少？ | `search_reports` ×1 | — | 577.96 亿元，引用华泰 p9 / 中原 p2 |
+| 中芯国际2024年毛利率是多少？ | `search_reports` + `answer_question` | search 0.31 s，answer_question 74.86 s | 18.6%（全年口径） |
+
+第三行的 `messages` 增长（关键点：每次工具调用后至少 +2 条）：
+
+```
+1 system    SYSTEM_PROMPT（规则 0–7）
+2 system    记忆块（若开启长期记忆；含「不是知识库事实」免责声明）
+3 user      中芯国际2024年毛利率是多少？
+4 assistant tool_calls=[search_reports("2024年毛利率", company="中芯国际")]
+5 tool      {"company": ..., "hits": [...]}   ← 可能只有单季口径片段
+6 assistant tool_calls=[answer_question("中芯国际2024年毛利率是多少？", kind="string")]
+7 tool      {"final_answer": "...18.6%...", "references": [...]}
+8 assistant "2024 年全年毛利率为 18.6%…（东方证券 p…）"  ← 无 tool_calls，收尾
+```
+
+耗时构成：`elapsed` 从 `:106` 起算，包含所有 `create` 往返与工具执行，所以毛利率那一轮约 75 秒，主要花在 `answer_question`（74.86 秒）而不是模型决策。
+
+## 4. 依赖与配置（内部模块 / 第三方 / 环境变量 / 路径）
+
+- **第三方**：`openai`（`:59` 懒加载，仅用 `OpenAI` 客户端）。其余只有 `json` / `os` / `time` / `typing`（`:10–13`）。
+- **内部**：`agent.tools.ToolBox`（`:45`，懒加载）；`Pipeline.answer_single_question` / `check_databases` 经工具间接调用；`MemoryManager` 由 `Pipeline.ask_agent` 传入（`src/pipeline.py:626–631`）。
+- **环境变量**：`DASHSCOPE_API_KEY`（必需，`:61–63`）、`DASHSCOPE_AGENT_MODEL`（可选，`:48`）、`DASHSCOPE_CHAT_MODEL`（可选，`:16`）；`ES_URL` / `RAGCY_MEMORY_INDEX` 随记忆后端生效（`src/memory/long_term.py:29–30`）。
+- **端点**：写死为 DashScope 兼容模式（`:15`），无法用配置切换到 OpenAI/其它厂商；要换厂商得改常量或加参数。
+- **参数面**：`model`、`max_steps`、`temperature`、`session_id`、`on_step`、`kind`（未生效）。`session_id` 同时用于记忆读写（`:105`、`:197`），CLI 默认 `agent-cli`（`src/cli.py:398`）。
+
+## 5. 调用关系
+
+| 调用方 | 位置 | 方式 |
+|---|---|---|
+| `Pipeline.ask_agent` | `src/pipeline.py:626–631` | `from agent import FinancialAgent` → 构造 → `run(question, session_id, model, max_steps, on_step, kind)` |
+| CLI `agent` 命令 | `src/cli.py:396–432` | `MemoryManager(prefer=...)` + `Pipeline(_data_root(), run_config=configs['max'])` → `ask_agent`，`show()` 打印每步 |
+| Streamlit | `app_streamlit.py:122–137` | `use_agent` 模式构造 `on_step` 写 status，完成后 `render_answer` |
+| 包导出 | `src/agent/__init__.py:3` | `from agent import FinancialAgent, SYSTEM_PROMPT` |
+
+`run` 内部的调用点：`_system_messages`（`:105`）、`client`（`:113`）、`tool_map[...]`（`:156`）、`on_step`（`:166`）、`memory.record_turn`（`:197`）、`memory.stats`（`:198`）。
+
+## 6. 注意事项 / 坑
+
+**已修（保留教训，改代码时别回退）**
+
+1. **工具报错后模型用训练记忆编造**（实测回答「2024 年报尚未发布」）：现在三层——`SYSTEM_PROMPT` 规则 6（`:29`）、error 后的 system 提醒（`:168–177`）、全失败覆盖（`:181–186`）。删掉任何一层，幻觉都会回来。
+2. **长期记忆把错误答案带回下一轮**：`_system_messages` 的免责声明（`:84–86`）+ 清理测试会话（`memory.reset_session` / `delete_session`）双管齐下。但失败轮仍会被写入（见 §6.9），所以清理是运维动作，不是代码保证。
+3. **`HybridRetriever` 构造参数错误**：第一版给 `reranking_model` / `api_provider` 传参直接 `AttributeError`；现已在 `src/agent/tools.py:58–67` 对齐真实签名。
+4. **LLM 重排单次 77 秒**：`tools.py:65` 关掉 `llm_reranking` 后单次检索 0.3 秒级；这是 Agent 能多步迭代的前提。
+
+**仍存在**
+
+5. **`kind` 参数从未使用**（`:99`）：签名里有，`run` 内不读。要控制答案形态只能依赖模型选 `answer_question(kind=...)`，外部传 `kind` 无效。
+6. **`_tool_map` 死代码**（`:67–68`）：`run` 自己算（`:101–103`）。改工具注册逻辑时改到 `_tool_map` 不会生效。
+7. **未知工具导致 `elapsed` 未绑定**：`:150–152` 的 `if fn is None` 分支不赋值 `elapsed`，`:163` 直接引用。若第一次调用就是未知工具名，`UnboundLocalError`（在 `try` 块之外，直接冒泡出 `run`）；若之前有成功调用，则沿用**上一条**的耗时，`steps` 里出现错误数据。
+8. **`'"error"' in result` 是子串判断**（`:168`、`:181–182`）：检索正文里若恰好出现带引号的 `error` 会被误判为失败并触发纠偏；反之工具返回非 JSON 的裸错误文本不会被识别为失败。更稳的做法是让工具统一返回 `{"ok": bool, ...}` 再看字段。
+9. **失败轮仍写记忆**（`:195–198` 无条件 `record_turn`）：下一轮 `build_context` 会把「知识库检索失败…」带进 system。免责声明缓解了「当事实」，但没有阻止「当上下文」。
+10. **提示词写死「最多 6 步」**（`:30`）而 `max_steps` 可配（`:40`、`:49`）：传 `--max-steps 10` 时提示词与循环不一致，模型会在第 6 步后自己收尾。
+11. **空回答直接返回空串**：`msg.content` 为空且无 `tool_calls` 时 `final_text = ""` 并 `break`（`:123–125`），不会走 `for...else` 的兜底文案，最终 `final_answer` 是空字符串。
+12. **无 API 重试 / 退避**：`:113–119` 的超时、429、401 直接抛出 `run`；调用方要自己兜底（Streamlit `app_streamlit.py:147–149` 就是兜成 `{"final_answer": "-"}`）。
+13. **工具串行执行**（`:142`）：同一 assistant 消息里的多个 `tool_calls` 逐个跑，多个失败会连续插入多条相同的 system 提醒，进一步挤占上下文。
+14. **`steps` 体积大**：`steps[*].result` 是完整工具输出（≤6000 字符/条，`tools.py:39`），6 步最多约 36k 字符随返回值进前端；CLI 只打印前 300（`src/cli.py:417`），Streamlit 的 `status` 也是短摘要。
+
+## 7. 最小使用示例
+
+```python
+from pathlib import Path
+
+from agent import FinancialAgent
+from memory import MemoryManager
+from pipeline import Pipeline, configs
+
+pipeline = Pipeline(Path("data/stock_data"), run_config=configs["max"])
+memory = MemoryManager(prefer="sqlite")          # 无 ES 时用 SQLite FTS5
+agent = FinancialAgent(
+    pipeline,
+    model="qwen-plus",
+    max_steps=6,
+    temperature=0.2,
+    memory=memory,
+)
+
+def on_step(step):
+    print(f"[{step['step']}] {step['tool']} {step['args']} · {step['seconds']}s")
+
+result = agent.run("中芯国际2024年毛利率是多少？", session_id="demo", on_step=on_step)
+print(result["final_answer"])
+print(result["model"], result["elapsed"], len(result["steps"]))
+print(result["memory"])                          # MemoryManager.stats()；无记忆时为 None
+memory.close()
+```
+
+CLI 等价入口：
+
+```bash
+python main.py agent "中芯国际2024年毛利率是多少？" --session demo --max-steps 6 --memory-backend sqlite
+python main.py agent "知识库里有哪些公司？各有几份报告？" --session demo
+```
+
+> 复现提示：默认 `temperature=0.2` 只降低随机性，不保证每次走同一条工具链；要复现「先 search 再 answer_question」，除固定问题外还要保证知识库产物与模型版本一致。

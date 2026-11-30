@@ -1,0 +1,266 @@
+# tools.py 分析报告
+
+> 面向：要给 Agent 增删工具、调整工具返回格式（截断、错误约定），或排查「模型绕开检索直接编答案」「工具没抛异常却回了 error JSON」的开发者。
+> 覆盖：`src/agent/tools.py`（255 行），以及它经 `Pipeline` 间接调用的检索、问答、库元信息、记忆与体检能力。
+> 最后更新：2026-11-30
+
+## 0. 一句话定位
+
+把 `Pipeline` 的「检索 / 整链问答 / 库元信息 / 记忆召回 / 体检」包成 6 个带 JSON Schema 的函数，用 `_dump` 把每次结果硬截到 6000 字符、用内部的 `wrap()` 把任何异常转成 `{"error": ...}` JSON，让上层 LLM 可以一步一调用而不会因某个工具挂掉中断规划循环。
+
+```
+Pipeline(paths, run_config) ─────┐
+MemoryManager（可选） ────────────┴──▶ ToolBox(pipeline, memory)
+                                        │ specs() → [ToolSpec × 6]
+                                        │    └ as_openai_schema() → tools=[...]（planner.py:102）
+模型 tool_call ──▶ wrap(name, fn).runner(**args)
+                     ├─ try   fn(**args)：检索 / 整链问答 / 读 company_documents / 召回 / 体检
+                     ├─ except Exception → _dump({"error": "ExcType: msg"})
+                     └─ _record()：_trace += {tool, args, seconds, preview[:400]}
+                                        ▼
+                          JSON 字符串（≤ MAX_TOOL_CHARS）──▶ role="tool" 回填（planner.py:167）
+```
+
+## 1. 模块职责
+
+**是什么**
+
+- **Schema 工厂**：`ToolSpec`（`:19–24`）加 `as_openai_schema`（`:26–34`）把「名字 / 描述 / JSON Schema / 可调用函数」翻译成 OpenAI function-calling 的 `{"type": "function", ...}`，`planner` 直接把它塞进 `tools=`（`src/agent/planner.py:102`）。
+- **能力适配层**：6 个工具方法只做参数归一 + 调既有能力 + 结果裁剪，不重新实现检索或生成；`ToolBox` 是 `Pipeline` 的薄封装，不是独立组件。
+- **结果稳定器**：字符截断（`:16`、`:37–39`）、异常归一（`:172–173`）、调用留痕（`:79–83`）。这三件事让「工具失败」永远以**模型可读的数据**出现，而不是以异常形式炸掉 `run`。
+- **懒加载器**：`retriever` 属性（`:52–68`）在第一次检索时才构造 `HybridRetriever`，因此 `ToolBox` 本身零 IO；只问「有哪些公司」也不会加载 FAISS。
+
+**不是什么**
+
+- 不实现检索与问答：分别委托 `src/retrieval/hybrid.py:406`（`retrieve_by_company_name`）和 `src/pipeline.py:633`（`answer_single_question`）。
+- 不做参数校验与重试：`top_k` 只夹到 1–10（`:90`），schema 里不写 `required` 校验；模型给错字段名要等 `planner.py:157–158` 才变成 `参数错误`，工具侧不重试（重试是 `planner` 的事）。
+- 不缓存重结果：`knowledge_health` 每次调用都真跑 3 段 LLM 体检，`answer_question` 每次都新建 `QuestionsProcessor`。
+- 不保证 `_dump` 输出是合法 JSON：超过 6000 字符直接切一刀（`:39`），切在对象中间时结果不可解析。
+
+**对外符号**
+
+| 符号 | 行号 | 职责 |
+|---|---|---|
+| `MAX_TOOL_CHARS` | 16 | 单条工具结果上限 6000 字符 |
+| `ToolSpec` | 19–24 | dataclass：`name` / `description` / `parameters` / `func` |
+| `ToolSpec.as_openai_schema` | 26–34 | 转 OpenAI `{"type":"function","function":{...}}` |
+| `_dump` | 37–39 | `json.dumps` + 6000 字符硬截断 |
+| `ToolBox` | 42 | 工具容器，持有 `pipeline` / `memory` / 懒加载 retriever |
+| `ToolBox.__init__` | 45–49 | 只存引用，零 IO |
+| `ToolBox.retriever` | 52–68 | 懒加载 `HybridRetriever`，刻意 `llm_reranking=False` |
+| `ToolBox.companies` | 70–71 | `company_documents/*.json` 的公司名列表（排序） |
+| `ToolBox._pick_company` | 73–77 | 从问题文本猜公司，返回第一个子串命中 |
+| `ToolBox._record` | 79–83 | 写 `_trace`（tool/args/seconds/preview） |
+| `ToolBox.search_reports` | 86–103 | 单公司 chunk 级检索，回文件/页码/分数/片段 |
+| `ToolBox.answer_question` | 105–115 | 走完整 RAG 流水线（重排 + 分题型 + 页码校验） |
+| `ToolBox.compare_companies` | 117–127 | 直接 `answer_single_question`，返回字段比 `answer_question` 少 |
+| `ToolBox.list_knowledge_base` | 129–137 | 各库存在性 + 每公司报告数/分块数 |
+| `ToolBox.recall_memory` | 139–145 | 跨会话召回长期记忆，返回 role/score/text |
+| `ToolBox.knowledge_health` | 147–163 | 抽样跑覆盖/时效/冲突体检（当前恒失败，见 §6.5） |
+| `ToolBox.specs` | 166–255 | 构造 6 个 `ToolSpec`，用 `wrap` 包异常 |
+| `wrap`（`specs` 内闭包） | 167–176 | try/except + `_dump` + `_record`，异常不向上抛 |
+
+## 2. 关键类与函数详解
+
+### 2.1 `ToolSpec` — `:19–34`
+
+```python
+@dataclass
+class ToolSpec:
+    name: str
+    description: str
+    parameters: Dict[str, Any]
+    func: Callable[..., str]
+```
+
+- 四个字段就是 function calling 的四要素；`func` 的约定是「关键字参数进、字符串出」，不强制。
+- `as_openai_schema()`（`:26–34`）原样透传 `parameters`，不补 `additionalProperties`、不校验 `required`。因此 schema 与实现不一致时不会有启动期报错，只会在调用时变成 `TypeError`，被 `planner.py:157–158` 兜成 `{"error": "参数错误：..."}`。
+
+### 2.2 `_dump(payload) -> str` — `:37–39`
+
+```python
+text = json.dumps(payload, ensure_ascii=False, indent=2)
+return text[:MAX_TOOL_CHARS] + ("\n…（已截断）" if len(text) > MAX_TOOL_CHARS else "")
+```
+
+- `ensure_ascii=False` 让中文报告名、页码不被转义；`indent=2` 用 token 换可读性，对模型定位字段有帮助。
+- **截断是硬切**：末尾追加的是普通文本而不是 JSON，所以超限后整条结果既不是合法 JSON、也不是合法 YAML。它只被回填给模型（不 `json.loads`），所以能工作；但任何想二次解析 `steps[*].result` 的代码都要先判断 `…（已截断）`。
+- `payload` 里出现 `set`、`Path` 等非 JSON 类型会 `TypeError`，由 `wrap` 兜住（`:173`）——这正是异常归一层的兜底价值。
+
+### 2.3 `ToolBox.__init__(pipeline, memory=None)` — `:45–49`
+
+- 只保存 `pipeline`、`memory`、`_retriever = None`、`_trace = []`。构造不读盘、不建模型；同一个 `Pipeline` 可以配多个 `ToolBox`（例如不同记忆后端做对比）。
+
+### 2.4 `retriever` 属性 — `:52–68`
+
+- 懒 `from retrieval.hybrid import HybridRetriever`（`:55`），参数全部取自 `pipeline.paths` 与 `pipeline.run_config`：`vector_db_dir`、`documents_dir`、`bm25_db_path`、`use_bm25_db`、`use_doc2query`（`:58–67`）。
+- **`llm_reranking=False` 是刻意的**（`:63–65`）：重排是串行单条 LLM 调用，开发期实测 28 条候选要 70+ 秒；Agent 会自己读片段决定下一步，重排的边际收益抵不上延迟，关掉后单次检索回到 0.3 秒级。
+- 关掉重排不等于「只查 top_k」：`llm_reranking_sample_size` 仍是默认 28（`src/retrieval/hybrid.py:410`），`recall_n = 28 × 2 = 56`（`:434`），向量与 BM25 各召回 56 条 → RRF 融合后截 28（`:452`）→ 最后 `[:top_n]`（`:455–456`）。所以 `top_k=5` 的真实成本是「两路各 56 条召回 + 一次融合」，实测 0.31 秒。
+- `use_bm25_db` 跟 `run_config` 走：CLI 的 `agent` 用 `configs['max']`（`src/cli.py:407`，`use_bm25_db=True`）才是真混合检索；直接 `RunConfig()` 是纯向量（`src/pipeline.py:64`）。同一份文档里有源码 → 与用户描述一致。
+
+### 2.5 `companies()` / `_pick_company(question)` / `_record(...)`
+
+- `companies()`（`:70–71`）：`company_documents/*.json` 的 stem 排序。公司名 = 合并文档文件名，这就是「知识库里有哪些公司」的唯一真源。
+- `_pick_company`（`:73–77`）：按 `companies()` 的顺序做子串匹配，返回第一个命中。问题里出现两家公司时只认排序靠前的那家，`search_reports` 因此只覆盖一家；跨公司必须走 `compare_companies` 或 `answer_question`。
+- `_record`（`:79–83`）：`_trace.append({"tool", "args", "seconds": round(..., 2), "preview": result[:400]})` 后原样返回 `result`。trace 只服务于观测（CLI/测试可读），`planner` 不消费它。
+
+### 2.6 `search_reports(query, company="", top_k=5) -> str` — `:86–103`
+
+1. 公司缺省用 `_pick_company(query)` 推断（`:87`）；推断不出直接回 `error` 并附可选公司列表（`:88–89`），让模型自己改参数，而不是抛异常。
+2. `top_k` 夹到 `[1, 10]`（`:90`），调 `retrieve_by_company_name(company, query, top_n=top_k)`（`:91`）。**没有**传 `return_parent_pages`，所以返回 chunk 级命中（默认 `False`，`src/retrieval/hybrid.py:415`），不是整页。
+3. 每条命中裁成 `{file, page, score, text}`（`:94–102`）：换行折成空格、正文 `[:900]`。
+4. `score` 取自 `doc["distance"]`（`:99`），语义随配置变：走 RRF 时是归一化到 `(0,1]` 的融合分（`src/retrieval/hybrid.py:395`），纯向量时是内积相似度（`:313`），**不是** BM25 原始分。文档解释数字时别写成「BM25 得分」。
+5. 返回 `{"company", "query", "hits"}`（`:103`）。`top_k=5` 时五行 × 约 1000 字符仍在 6000 以内；`top_k ≥ 6` 很容易触发 `_dump` 截断（见 §6.7）。
+
+### 2.7 `answer_question(question, kind="string", company="") -> str` — `:105–115`
+
+- `company` 不在问题里时拼到问句前面（`:106`），避免模型重复写公司名。
+- 调 `pipeline.answer_single_question(q, kind=kind)`（`:107`；实现见 `src/pipeline.py:633–648`），返回 `final_answer` / `reasoning_summary` / `relevant_pages` / `references`（`references` 缺失时回退 `relevant_docs`，`:113`），空文本统一回「（无答案）」（`:114`）。
+- 成本最高：每次都新建 `QuestionsProcessor`，走完整 RAG（LLM 重排 + 分题型提示词 + 页码校验 + 重试）。实测「2024 年毛利率」这一步 74.86 秒。`SYSTEM_PROMPT` 的规则 5（`src/agent/planner.py:27–28`）因此把它定位成 `search_reports` 不足时的兜底，而不是默认路径。
+
+### 2.8 `compare_companies(question) -> str` — `:117–127`
+
+- `:118` 的 `from qa.processor import QuestionsProcessor  # noqa: F401` 只用于类型提示，实际未使用（死 import）。
+- 直接 `answer_single_question(question, kind="string")`（`:120`），返回 `final_answer` / `reasoning_summary` / `relevant_pages`（`:121–127`），**丢掉 `references`**，与 `answer_question` 的字段不完全一致。
+- 「对比」不在工具里循环，靠问题文本写明两家公司 + `QuestionsProcessor` 的多公司分支（`src/qa/processor.py:543`、`:566`）。所以传给它的 `question` 必须自带公司名，否则退化成单公司问答。
+
+### 2.9 `list_knowledge_base() -> str` — `:129–137`
+
+- `pipeline.check_databases()`（`:130`；`src/pipeline.py:473–482`）只查存在性，返回 `chunked_reports` / `vector_dbs` / `company_documents`（`use_bm25_db=True` 时多一个 `bm25_dbs`）。
+- 逐公司 `json.loads` 合并文档（`:133`），统计 `content.chunks` 总数与去重后的 `file_name`（`:134–136`）。
+- 当前库实测：1 家公司（中芯国际）、9 份报告、377 个分块——与 `data/stock_data/databases/company_documents/中芯国际.json` 直读一致。
+- 描述里写「成本极低」（`:227`），但它是**全量读 JSON**：377 个分块是毫秒级，库大了会变成同步阻塞（没有分页、没有缓存）。
+
+### 2.10 `recall_memory(query, top_k=3) -> str` — `:139–145`
+
+- `memory is None` 直接回 `error`「本次会话未启用长期记忆」（`:140–141`）——工具始终注册，靠返回值告诉模型「这个能力不可用」。
+- `self.memory.store.search(query, top_k=...)`（`:142`）**不传 `session_id`**，即全局跨会话召回（`src/memory/long_term.py:239` 的 ES 与 `:357` 的 SQLite 实现里 `session_id` 都是可选过滤）。这是特性也是风险：别的测试会话聊过的数字会被召回。
+- 只回 `role` / `score`（3 位小数）/ `text[:300]`（`:144`），`MemoryHit` 的 `ts` / `session_id` / `meta` 被丢掉（字段见 `src/memory/long_term.py:82–100`）。
+
+### 2.11 `knowledge_health(max_chunks=20) -> str` — `:147–163`
+
+- 懒 import `KnowledgeBaseHealthChecker`、`load_chunks` 与 `datetime`（`:148–149`）。
+- 设计意图：只取前 `max_chunks` 个分块做抽样（`:151`），跑覆盖 / 时效 / 冲突三项检查，回 `overall` / `level` / `coverage` / `freshness` / `consistency` / `sample_note` / `generated_at`（`:153–162`）。
+- **当前实现有两处硬伤，工具实际不可用**（详见 §6.5）：`self.pipeline.paths.chunked_reports_path` 这个属性不存在（`PipelineConfig` 只有 `documents_dir`，`src/pipeline.py:39`），必抛 `AttributeError`；即使改成 `documents_dir`，`generate_health_report` 返回的是 `overall_health_score` 与嵌套的 `missing_knowledge.coverage_score` 等（`src/knowledge/health.py:255–264`），与 `:155–159` 读的键名对不上。
+- 慢是真实的：`generate_health_report` 依次跑 3 段独立 LLM 调用（`src/knowledge/health.py:241–253`），每批 40 块（`:25`）；`max_chunks=20` 时每段 1 批，仍然是 3 次串行请求。
+
+### 2.12 `specs() -> List[ToolSpec]` — `:166–255`
+
+- 内部 `wrap(name, fn)`（`:167–176`）闭包出 `runner(**kwargs)`：计时 → `try: fn(**kwargs)` → `except Exception` 转 `_dump({"error": f"{type(exc).__name__}: {exc}"})`（`:173`）→ `_record`。**异常不向上抛**，规划循环因此不会因工具挂掉而中断。
+- 注册的 6 个工具（顺序即模型看到的顺序）：`search_reports`（`:177`）、`answer_question`（`:194`）、`compare_companies`（`:215`）、`list_knowledge_base`（`:225`）、`recall_memory`（`:231`）、`knowledge_health`（`:244`）。
+- `required` 只出现在 `search_reports`（`:190`）、`answer_question`（`:211`）、`compare_companies`（`:221`）、`recall_memory`（`:240`）；`list_knowledge_base` 与 `knowledge_health` 是空 `properties`，不拦参数。
+- 注意 `search_reports` 的 description 仍写「向量 + BM25 + RRF + **LLM 重排**」（`:180`），与 `:65` 的实际行为不符（见 §6.6）。
+
+## 3. 数据流（真实一轮）
+
+三条开发期实测（2026-11-30，`python main.py agent ...`，模型 `qwen-plus`）：
+
+| 问题 | 工具调用 | 关键耗时 | 结果 |
+|---|---|---|---|
+| 知识库里有哪些公司？各有几份报告？ | `list_knowledge_base` ×1 | 整轮 2.9 s | 中芯国际 1 家公司 / 9 份报告 / 377 个分块 |
+| 中芯国际2024年营业收入是多少？ | `search_reports` ×1 | — | 577.96 亿元，引用华泰 p9 / 中原 p2 |
+| 中芯国际2024年毛利率是多少？ | `search_reports` + `answer_question` | search 0.31 s，answer_question 74.86 s | 18.6%（全年口径） |
+
+第三行正是设计意图的验证：`search_reports` 拿到的片段可能只覆盖单季口径 → 模型按 `SYSTEM_PROMPT` 规则 5 改用 `answer_question` 走完整流水线 → 得到全年 18.6%（与库内东方证券表 `2024A 毛利率 18.6%` 一致）。
+
+一次 `list_knowledge_base` 在 `_trace` 里的形状（`preview` 截断到 400 字符）：
+
+```json
+{"tool": "list_knowledge_base", "args": {}, "seconds": 0.01, "preview": "{\n  \"databases\": {...}, ..."}
+```
+
+完整链路：
+
+```
+planner 组装 tools（planner.py:101–103）
+  → 模型返回 tool_calls（planner.py:120–121）
+  → tool_map["search_reports"](**{"query": "...", "company": "中芯国际"})（planner.py:156）
+  → search_reports：推断公司 → 夹 top_k → HybridRetriever（retrieval/hybrid.py:406）
+  → {company, query, hits}（≤5 条）→ _dump 序列化 + 截断
+  → wrap 计时并写 _trace → 字符串回填 role="tool"（planner.py:167）
+  → 模型基于片段决定继续调 answer_question 或收尾
+```
+
+## 4. 依赖与配置（内部模块 / 第三方 / 环境变量 / 路径）
+
+- **模块级依赖**：只有 `json` / `time` / `dataclasses` / `pathlib` / `typing`（`:10–14`）。重依赖全部函数内懒加载，`import agent.tools` 不会拉起 FAISS 或 openai。
+- **内部符号**：
+  - `retrieval.hybrid.HybridRetriever`（`:55`；真实签名 `src/retrieval/hybrid.py:352–360`：`vector_db_dir, documents_dir, bm25_db_dir=None, use_bm25_db=False, llm_reranking=True, use_doc2query=False`）
+  - `pipeline.answer_single_question`（`:107`、`:120` → `src/pipeline.py:633`）
+  - `pipeline.check_databases`（`:130` → `src/pipeline.py:473`）
+  - `knowledge.health.load_chunks` / `KnowledgeBaseHealthChecker`（`:148` → `src/knowledge/health.py:72`、`:104`；报告结构 `:241`）
+  - `memory.store.search`（`:142` → `src/memory/long_term.py:239` / `:357`）
+- **未直接读环境变量**；`DASHSCOPE_API_KEY`（embedding 与 `answer_question` 的生成，`src/retrieval/hybrid.py:167–169`）、`ES_URL` / `RAGCY_MEMORY_INDEX`（`src/memory/long_term.py:29–30`）都经下游生效。
+- **路径**：`data/stock_data/databases/{company_documents,chunked_reports,vector_dbs,bm25_dbs}`，全部经 `pipeline.paths` 取；本文件只在 `:71`、`:133` 用 `company_documents_dir` 拼 `*.json`。
+- **可调项**：`top_k`（1–10，`:90`）、`recall_memory.top_k`（1–8，`:142`）、`max_chunks`（`:147`）、`MAX_TOOL_CHARS`（`:16`，全局，影响所有工具）。
+
+## 5. 调用关系
+
+| 调用方 | 位置 | 方式 |
+|---|---|---|
+| `FinancialAgent.run` | `src/agent/planner.py:101–102` | `self.toolbox.specs()` → `as_openai_schema()` |
+| `FinancialAgent.run` | `src/agent/planner.py:150–167` | `tool_map[name](**args)`，结果回填 `role="tool"` |
+| `Pipeline.ask_agent` | `src/pipeline.py:630` | 构造 `FinancialAgent(pipeline, ..., memory=memory)`，间接持有 `ToolBox` |
+| CLI `agent` 命令 | `src/cli.py:420` | `pipeline.ask_agent(...)`，`on_step` 打印 `result[:300]`（`:417`） |
+| Streamlit | `app_streamlit.py:132` | `use_agent` 模式下把 step 写进 status 再 `render_answer` |
+| 包导出 | `src/agent/__init__.py:4` | `from agent import ToolBox, ToolSpec` |
+
+工具内部的下游：`retriever` → `src/retrieval/hybrid.py:406`；`list_knowledge_base` → `src/pipeline.py:473`；`knowledge_health` → `src/knowledge/health.py:241`；`recall_memory` → `src/memory/long_term.py:239/357`。
+
+## 6. 注意事项 / 坑
+
+**已修（保留教训，改代码时别回退）**
+
+1. **构造 `HybridRetriever` 时传了不存在的参数**：第一版传 `reranking_model=` / `api_provider=`，直接 `AttributeError`。现在只传 `vector_db_dir` / `documents_dir` / `bm25_db_dir` / `use_bm25_db` / `llm_reranking` / `use_doc2query`（`:58–67`），与 `src/retrieval/hybrid.py:352–360` 一一对应。加参数前先看构造函数签名。
+2. **工具报错后模型用训练记忆编造**（典型：「2024 年报尚未发布」）：现在两层防线——`SYSTEM_PROMPT` 规则 6 禁止用训练记忆（`src/agent/planner.py:29`），以及 `planner.py:168–177` 在结果含 `"error"` 时追加 system 提醒「修正参数重试一次…否则回答知识库检索失败，不得使用模型自身记忆作答」。本文件只负责把异常变成 `{"error": ...}`，纠偏逻辑不在工具里。
+3. **长期记忆把错误答案带回下一轮**：`planner._system_messages` 给记忆块加了「它是『过去说过的话』，不是知识库事实」的标注（`src/agent/planner.py:84–86`），并清理了测试会话；但失败轮仍会被 `record_turn` 写入（见 §6.9 的姊妹问题）。
+4. **第一版 `search_reports` 开着 LLM 重排，单次 77 秒**：关掉后（`:65`）回到 0.3 秒级。原因见 §2.4——重排是串行单条调用，28 条候选不可并行。
+
+**仍存在**
+
+5. **`knowledge_health` 恒失败（两处 bug 叠加）**：`self.pipeline.paths.chunked_reports_path`（`:151`）不存在，`PipelineConfig` 只有 `documents_dir`（`src/pipeline.py:39`）且没有 `__getattr__` 兜底，必然 `AttributeError`，被 `wrap` 转成 error JSON。即使把路径改成 `documents_dir`，`:155–159` 读的 `overall` / `coverage` / `freshness` / `consistency` 与 `generate_health_report` 实际的 `overall_health_score` / `missing_knowledge.coverage_score`（`src/knowledge/health.py:255–264`）对不上，字段会是 `None`。修法：路径换 `documents_dir`，取值改嵌套键。
+6. **description 与实际行为不符**：`:180` 仍写「LLM 重排」，`:65` 已关。模型可能因此以为拿到了重排后的页码优先级；也会让「为什么没有整页结果」难以解释。
+7. **`top_k ≥ 6` 触发 6000 字符截断**：`search_reports` 的 description 允许 `top_k` 到 10（`:188`），但 6 条 × (~900 字正文 + JSON 结构) 就可能超限，结果变成非 JSON 文本。要么把上限降到 5，要么把 `text` 再裁短。
+8. **`_record` 的 `preview` 只有 400 字符**：排障时看不到完整工具输出；完整结果在 planner 的 `steps[*].result` 里（≤6000 字符/条），两者要分开看。
+9. **`recall_memory` 不按会话过滤**（`:142`）：其它会话（包括测试会话）聊过的内容会被召回，且 `max_steps` 内没有「清空记忆」的工具。要隔离必须换 `session_id` 或换后端。
+10. **`_pick_company` 只认第一个公司**：`sorted()` 顺序下「A 公司」永远先于「A 公司B」，多公司问题会被静默降级成单公司检索；对比类问题必须用 `compare_companies`。
+11. **`knowledge_health` 的抽样不是随机**：`[:max_chunks]` 取的是 `load_chunks` 按文件名字典序返回后的前 N 块（`src/knowledge/health.py:75`），体检结论只代表排序靠前的几份报告，不是全库估计。
+
+## 7. 最小使用示例
+
+```python
+from pathlib import Path
+
+from agent import ToolBox
+from pipeline import Pipeline, configs
+from memory import MemoryManager
+
+pipeline = Pipeline(Path("data/stock_data"), run_config=configs["max"])  # max：use_bm25_db=True
+memory = MemoryManager(prefer="auto")
+box = ToolBox(pipeline, memory=memory)
+
+print(box.companies())                         # ['中芯国际']
+print(box.list_knowledge_base()[:200])         # databases + 每公司 chunks / reports
+print(box.search_reports("2024年营业收入", top_k=3)[:300])
+
+specs = box.specs()
+print([s.name for s in specs])
+print(specs[0].as_openai_schema()["function"]["name"])   # search_reports
+
+memory.close()
+```
+
+`specs()` 返回的 `func` 已经包了 `wrap`，直接调用同样会写 `_trace` 并吞异常——适合做冒烟测试：
+
+```python
+print(box.specs()[1].func(question="中芯国际2024年毛利率是多少？")[:200])
+```
+
+CLI 等价入口：
+
+```bash
+python main.py agent "知识库里有哪些公司？各有几份报告？" --session demo --max-steps 6
+python main.py agent "中芯国际2024年毛利率是多少？" --session demo --memory-backend sqlite
+```
+
+> 复现提示：`search_reports` / `answer_question` 依赖 `data/stock_data/databases/` 的当前产物与 `DASHSCOPE_API_KEY`；换索引或换模型耗时会变，但「先 `search_reports`、不够再 `answer_question`」的 fallback 逻辑不变。

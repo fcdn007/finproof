@@ -1,3 +1,5 @@
+import json
+
 import click
 from dataclasses import replace
 from pathlib import Path
@@ -389,6 +391,46 @@ def eval_run(eval_set_path, config_names, top_k, with_rerank, langsmith):
     click.echo(f"数据：{paths['json']}")
     if langsmith:
         push_eval_report(report)
+
+
+@cli.command('agent')
+@click.argument('question')
+@click.option('--session', 'session_id', default="agent-cli", show_default=True, help='会话 ID（记忆隔离用）')
+@click.option('--model', default=None, help='Agent 规划用的模型，默认取 DASHSCOPE_AGENT_MODEL 或 qwen-plus')
+@click.option('--max-steps', default=6, show_default=True, help='最大规划步数')
+@click.option('--memory-backend', type=click.Choice(['auto', 'es', 'sqlite']), default="auto", show_default=True)
+def agent_cmd(question, session_id, model, max_steps, memory_backend):
+    """Agent 模式提问：由模型自主规划调用检索 / 问答 / 体检等工具。"""
+    from memory import MemoryManager
+
+    memory = MemoryManager(prefer=memory_backend)
+    pipeline = Pipeline(_data_root(), run_config=configs['max'])
+
+    def show(step):
+        click.echo(
+            click.style(
+                f"\n[步骤 {step['step']}] {step['tool']}"
+                f"({json.dumps(step['args'], ensure_ascii=False)})  {step['seconds']}s",
+                fg="cyan",
+            )
+        )
+        click.echo("  " + step['result'][:300].replace("\n", "\n  "))
+
+    try:
+        answer = pipeline.ask_agent(
+            question, session_id=session_id, model=model, max_steps=max_steps,
+            memory=memory, on_step=show,
+        )
+    finally:
+        memory.close()
+    click.echo(click.style(f"\n答：{answer.get('final_answer', '')}", bold=True))
+    click.echo(
+        f"\n[Agent] 模型 {answer.get('model')}｜工具调用 {len(answer.get('steps', []))} 次"
+        f"｜耗时 {answer.get('elapsed')}s"
+    )
+    stats = answer.get("memory") or {}
+    if stats:
+        click.echo(f"[记忆] {stats}")
 
 
 if __name__ == '__main__':

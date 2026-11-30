@@ -198,6 +198,7 @@ parse_pdf_reports → PDFParser(docling) → 01_parsed_reports/*.json
 | `kb-version create/list/compare` | `src.versioning.ChunkVersionManager`（不进 Pipeline） | ✅ 新增。切片版本管理：`create <id> --chunk-size/--chunk-overlap [--build-vector]` 生成快照；`list` 列出；`compare <A> <B> [--top-k] [--company] [--mode bm25\|hybrid] [--skip-retrieval]` 输出统计 + 检索差异报告到 `databases/versions/comparisons/` |
 | `chat` | `Pipeline.answer_conversation` + `MemoryManager` | ✅ 新增。多轮对话（分级记忆）：`--session/--company/--kind/--max-turns/--max-tokens/--long-term-k/--memory-backend [auto\|es\|sqlite]/--no-summary`，交互式 REPL，每轮打印「窗口 / 折叠 / 注入 token（朴素全量约 N）」与引用 |
 | `eval build` | `evaluation.dataset.build_eval_set` | ✅ 新增。从 Doc2Query 问题分层抽样构建评估集（`--sample/--seed/--per-chunk/--company`），gold 为来源页 `(sha1, page)` |
+| `agent <question>` | `Pipeline.ask_agent` → `agent.FinancialAgent` | ✅ 新增。Agent 自主规划提问：由模型自己决定调用检索 / 完整问答 / 对比 / 元信息 / 记忆召回 / 体检工具（`--session`、`--model`、`--max-steps`、`--memory-backend`），逐步打印工具轨迹 |
 | `eval run` | `evaluation.runner.EvalRunner` | ✅ 新增。多配置对比 Hit@k / MRR / NDCG / Recall（`--config` 可重复、`--top-k`、`--with-rerank`、`--langsmith`），报告落 `data/stock_data/evaluation/reports/` |
 
 > 所有命令的数据根目录已从 `Path.cwd()` 改为 `here()/"data"/"stock_data"`（`src/cli.py:10` `_data_root()`），修复了从项目根目录运行时找不到 `subset.csv` 的问题。
@@ -416,6 +417,24 @@ src/
 
 验证：38 个文件全部 `py_compile` 通过、27 个模块逐个 `importlib` 导入零失败；`main.py --help`、`kb-version list`（读到 v30_5 / v60_10）、`eval build` 正常；`MINERU_OUTPUT_DIR` / `DEFAULT_EVAL_DIR` / `DEFAULT_SQLITE_PATH` / `PROJECT_ROOT` / `DEFAULT_SESSIONS_DIR` 五个路径常量全部指向真实存在的仓库路径；多轮问答端到端复测：Q1「中芯国际2024年营业收入是多少？」→ **577.96 亿元**，Q2「那毛利率呢？」触发追问补全 → **18.0%**；文档 30 份共 1999 处 `src/*.py:行号` 引用全部落在文件行数内。
 
+### 6.26 ✅（本次新增）Agent 模式：把知识库能力交给模型自主编排
+
+**动机**：固定流水线（检索 → 重排 → 生成）对「中芯国际 2024 年营业收入是多少」这类问题很有效，但对「知识库里有什么」「我上次问过什么」「帮我看下知识库健康度」无能为力——它们需要不同的工具，而不是更长的提示词。参考 `reference/10-Agent的自主规划与工具开发` 的三种范式（反应式 / 混合式 / 深思熟虑式）后，本项目采用**反应式 ReAct + function calling**：工具少而准，模型在 1–3 步内收敛。
+
+**实现**（新增 `src/agent/`，共 462 行）：
+- `src/agent/tools.py`：把既有能力包装成 6 个工具 —— `search_reports`（混合检索，返回带页码片段）、`answer_question`（跑完整 RAG）、`compare_companies`、`list_knowledge_base`、`recall_memory`、`knowledge_health`。每个工具用 `wrap()` 兜住异常，失败也返回 `{"error": …}` 而不是中断循环。
+- `src/agent/planner.py`：走 DashScope 的 OpenAI 兼容端点（`https://dashscope.aliyuncs.com/compatible-mode/v1`）做 function calling，不引入 langchain / qwen-agent。循环最多 `max_steps` 步，工具结果以 `role="tool"` 回填。
+- 入口：`src/pipeline.py:612 ask_agent()`、`src/cli.py:396 agent` 命令、`app_streamlit.py` 侧栏「🤖 Agent 自主规划 / 📚 固定 RAG 流水线」切换 + 实时轨迹展开。
+
+**三个必须靠真实运行才暴露的问题**（都已修）：
+1. **工具报错后模型改用训练记忆编造**：第一次 `search_reports` 因参数错误（`RunConfig` 没有 `reranking_model`）失败，模型直接答「2024 年报尚未发布，最新只到 2023 年 453.06 亿」——把自带预训练知识当成知识库在答。修法三件套：system prompt 写明「严禁用训练记忆代替知识库内容」、工具结果含 `error` 时追加 system 提醒要求修正参数重试、**所有**工具调用都失败时用「知识库检索失败」覆盖最终答案。
+2. **长期记忆把错误答案带回下一轮**：错误回答被 `record_turn` 写进 ES，下一轮召回后模型直接采信，甚至 0 次工具调用就作答。修法：记忆块显式标注「这是过去说过的话，不是知识库事实，数值必须重新检索」，并把「取证优先」提为第 0 条规则。
+3. **口径串台**：问「2024 年毛利率」，检索首位命中研报里的「4Q24 毛利率 22.6%」，模型把单季当全年。修法：prompt 增加口径核对规则（4Q24 ≠ 2024 全年、美元 ≠ 人民币），并要求 `search_reports` 片段不足以支撑结论时改用 `answer_question` 再问一遍。修后实测：「2024 年毛利率」→ 先 `search_reports`（0.31s）再 `answer_question`（74.86s）→ **18.6%**（全年口径），与研报的 4Q24 22.6% 区分开。
+
+**性能取舍**：`ToolBox` 的检索器刻意关掉 LLM 重排——重排是串行单条调用，28 条候选实测 77 秒，而 Agent 只把片段当证据读，关掉后检索降到 0.3 秒。重排的价值保留在 `answer_question` 工具内部（走完整流水线）。
+
+**实测三例**：①「知识库里有哪些公司？各有几份报告？」→ 1 次 `list_knowledge_base`、2.9s、答出「中芯国际 1 家 / 9 份 / 377 分块」；②「中芯国际 2024 年营业收入是多少？」→ 1 次 `search_reports`、答 577.96 亿元并引用华泰 p9、中原 p2；③ 毛利问题见上。
+
 ---
 
 ## 7. 环境与密钥依赖（本机已排查）
@@ -549,6 +568,7 @@ print(ans)
 | 分级记忆（长期） | `src/memory/long_term.py`（`ElasticsearchMemoryStore`、`SQLiteMemoryStore`、`build_memory_store`）；详见 `docs/src/memory/long_term.md` |
 | 分级记忆（编排） | `src/memory/manager.py`（`MemoryManager.build_context`、`record_turn`、`stats`）；多轮入口 `src/qa/processor.py` 的 `answer_conversation`、`src/pipeline.py` 的 `answer_conversation`、`src/cli.py` 的 `chat` |
 | 自动化评估 | `src/evaluation/`（`metrics.hit_at_k`、`dataset.build_eval_set`、`runner.EvalRunner`、`tracing.push_eval_report`）；详见 `docs/src/evaluation/` |
+| Agent 模式 | `src/agent/tools.py`（`ToolBox`、6 个工具）、`src/agent/planner.py`（`FinancialAgent.run`、`SYSTEM_PROMPT`）；入口 `Pipeline.ask_agent`（`src/pipeline.py:612`）、`agent` 命令（`src/cli.py:396`）、`app_streamlit.py` 模式切换；详见 `docs/src/agent/` |
 
 ---
 

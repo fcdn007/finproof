@@ -1,7 +1,7 @@
 # `src/` 模块文档索引
 
 > 面向：第一次接触本仓库、或要改动 `src/` 下某个模块的开发者。
-> 覆盖：`src/` 下全部 27 个功能模块（另有 11 个 `__init__.py`），共 38 个 Python 文件 / 9347 行，每个模块一份独立分析文档（28 份，含 `__init__.md`）。
+> 覆盖：`src/` 下全部 29 个功能模块（另有 12 个 `__init__.py`），共 41 个 Python 文件 / 9873 行，每个模块一份独立分析文档（30 份，含 `__init__.md`）+ 1 份索引（本文件），共 31 份。
 > 最后更新：2026-11-30（取消 `src/ragcy/` 中间层，模块直接位于 `src/` 下；新增 `memory/`（分级记忆）与 `evaluation/`（自动化评估）两个子包及对应文档）
 
 本目录是「一个脚本一个 md」的产物：每份文档只讲一个模块，骨架统一为
@@ -40,6 +40,8 @@
 | `src/llm/api.py` | 751 | OpenAI 同步 / 异步批量请求封装 | [api_requests.md](llm/api.md) |
 | `src/llm/parallel.py` | 398 | 异步请求并发处理器（限流 / 重试 / 断点续传） | [api_request_parallel_processor.md](llm/parallel.md) |
 | `src/llm/prompts.py` | 508 | 所有 LLM 结构化输出 Schema 与提示词模板 | [prompts.md](llm/prompts.md) |
+| `src/agent/tools.py` | 255 | Agent 工具集：检索 / 问答 / 对比 / 元信息 / 记忆召回 / 体检，包装成 function-calling schema | [tools.md](agent/tools.md) |
+| `src/agent/planner.py` | 201 | Agent 规划循环：DashScope 兼容模式 function calling，多步取证 + 失败重试 + 记忆注入 | [planner.md](agent/planner.md) |
 
 > 行数为 `wc -l` 口径。末行无换行符的模块：`src/__init__.py`（0 字节）、`src/indexing/ingestion.py`（`wc -l` 报 214，实际 215 行）、`src/qa/processor.py`（报 594，实际 595 行）、`src/llm/parallel.py`（报 398，实际 399 行），详见各自文档。
 
@@ -57,6 +59,7 @@
 ⑨ 运维 / 增强（可选）knowledge/health.py ／ knowledge/distillation.py ／ knowledge/versioning.py（切片版本 A/B）
 ⑨' 多轮对话       memory/short_term.py → memory/long_term.py → memory/manager.py → qa/processor.py 的 answer_conversation
 ⑨'' 效果评估      evaluation/dataset.py → evaluation/runner.py → evaluation/metrics.py（可选 evaluation/tracing.py 上报 LangSmith）
+⑪ Agent 模式      agent/tools.py（工具集）→ agent/planner.py（规划循环）← pipeline.ask_agent ← app_streamlit.py / cli.py 的 agent 命令
 ⑩ 底层网络         llm/api.py  ／  llm/parallel.py
 ⑪ 全部串起来       pipeline.py（路径派生 + 增量状态机）→ cli.py 的 13 个顶层命令 + kb-version 3 个子命令 + eval 2 个子命令
 ```

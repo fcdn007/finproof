@@ -609,6 +609,27 @@ class Pipeline:
             question, session_id=session_id, kind=kind, company=None
         )
 
+    def ask_agent(
+        self,
+        question: str,
+        session_id: str = "default",
+        model: str = None,
+        max_steps: int = 6,
+        memory=None,
+        on_step=None,
+    ) -> dict:
+        """Agent 模式：由 LLM 自主决定调用哪些知识库工具，再综合作答。
+
+        与 ``answer_conversation`` 的区别是不走固定流水线——检索、问答、体检、记忆
+        召回都由模型按需选择，返回里带 ``steps`` 供界面展示决策轨迹。
+        """
+        from agent import FinancialAgent
+        from memory import MemoryManager
+
+        manager = memory if memory is not None else MemoryManager(prefer="auto")
+        agent = FinancialAgent(self, model=model, max_steps=max_steps, memory=manager)
+        return agent.run(question, session_id=session_id, on_step=on_step)
+
     def answer_single_question(self, question: str, kind: str = "string"):
         """
         单条问题即时推理，返回结构化答案（dict）。
