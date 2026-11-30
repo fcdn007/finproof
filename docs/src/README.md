@@ -1,7 +1,7 @@
 # `src/` 模块文档索引
 
 > 面向：第一次接触本仓库、或要改动 `src/` 下某个模块的开发者。
-> 覆盖：`src/` 下全部 27 个功能模块（另有 11 个 `__init__.py`），共 38 个 Python 文件 / 9311 行，每个模块一份独立分析文档（28 份，含 `__init__.md`）。
+> 覆盖：`src/` 下全部 27 个功能模块（另有 11 个 `__init__.py`），共 38 个 Python 文件 / 9347 行，每个模块一份独立分析文档（28 份，含 `__init__.md`）。
 > 最后更新：2026-11-30（取消 `src/ragcy/` 中间层，模块直接位于 `src/` 下；新增 `memory/`（分级记忆）与 `evaluation/`（自动化评估）两个子包及对应文档）
 
 本目录是「一个脚本一个 md」的产物：每份文档只讲一个模块，骨架统一为
@@ -27,7 +27,7 @@
 | `src/retrieval/hybrid.py` | 480 | 三路检索：向量 / BM25（content 或 `_aug`）/ RRF 混合 | [retrieval.md](retrieval/hybrid.md) |
 | `src/retrieval/reranking.py` | 385 | 检索结果重排（LLM 打分 + distance 加权） | [reranking.md](retrieval/reranking.md) |
 | `src/memory/short_term.py` | 203 | 短期记忆：轮次窗口 + token 预算双约束，超限折叠成摘要 | [short_term.md](memory/short_term.md) |
-| `src/memory/long_term.py` | 401 | 长期记忆：Elasticsearch / SQLite FTS5 双后端，ES 不可用自动降级 | [long_term.md](memory/long_term.md) |
+| `src/memory/long_term.py` | 437 | 长期记忆：Elasticsearch / SQLite FTS5 双后端，ES 不可用自动降级 | [long_term.md](memory/long_term.md) |
 | `src/memory/manager.py` | 241 | 记忆编排：短期 + 长期 + 会话持久化，产出注入块与 token 账本 | [manager.md](memory/manager.md) |
 | `src/evaluation/metrics.py` | 105 | 检索指标：Hit@k / MRR / NDCG / Recall，页码级对齐 | [metrics.md](evaluation/metrics.md) |
 | `src/evaluation/dataset.py` | 138 | 评估集构建：从 Doc2Query 问题分层抽样，gold 用 `(sha1, page)` | [dataset.md](evaluation/dataset.md) |

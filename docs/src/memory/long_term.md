@@ -1,7 +1,7 @@
 # long_term.py 分析报告
 
 > 面向：需要理解「跨会话的事实记忆存在哪、怎么召回」「ES 不可用时为什么还能跑」「中文为什么能命中、FTS5 的 token 怎么切」的开发者，以及要排查「ES 建索引失败」「长期记忆搜不到/重复」的人。
-> 覆盖：`src/memory/long_term.py`（401 行），即长期记忆层：`MemoryHit`、`MemoryStore` 抽象、ES 与 SQLite+FTS5 两种后端、后端选择与降级。
+> 覆盖：`src/memory/long_term.py`（437 行），即长期记忆层：`MemoryHit`、`MemoryStore` 抽象、ES 与 SQLite+FTS5 两种后端、后端选择与降级。
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -52,17 +52,17 @@ MemoryStore(83)  index_turns(session_id, turns)            search(query, session
 
 ## 2. 关键类与函数详解
 
-### 2.1 `MemoryHit`（61–80）
+### 2.1 `MemoryHit`（82–101）
 
 `text` 必填，`score=0.0`、`session_id=""`、`role=""`、`ts=0.0`、`meta={}`（`field(default_factory=dict)`，70）全有默认值；
 `to_dict`（72–80）原样输出六个键，`meta` 直接进 `build_context` 的 `recalled`。
 
-### 2.2 `MemoryStore`（83–104）
+### 2.2 `MemoryStore`（103–127）
 
 `name = "base"`（86）；`available()` 默认 `True`（88–89）；`index_turns` / `search` / `count` / `delete_session` 全为 `NotImplementedError`（91–101）；
 `close()` 空实现（103–104）。**没有** `update`、按 id 删除、分页、批量召回——接口刻意最小。
 
-### 2.3 `ElasticsearchMemoryStore(url=DEFAULT_ES_URL, index=DEFAULT_INDEX, timeout=5.0)`（110–258）
+### 2.3 `ElasticsearchMemoryStore(url=DEFAULT_ES_URL, index=DEFAULT_INDEX, timeout=5.0)`（130–297）
 
 `__init__`（119–130）：`self.url = url.rstrip("/")`（125）、`_ready=False`、`_analyzer="ik_max_word"`（129，默认乐观值）、`_probe_error=""`；**构造不发请求**。
 
@@ -92,7 +92,7 @@ MemoryStore(83)  index_turns(session_id, turns)            search(query, session
 
 **`count` / `delete_session` / `close`（236–258）**：`count` 打 `_count`，非 200 返回 0；`delete_session` body 为 `{"query": {"term": {"session_id": ...}}}`，返回 `deleted`；`close` 空实现。
 
-### 2.4 `SQLiteMemoryStore(path=DEFAULT_SQLITE_PATH)`（264–375）
+### 2.4 `SQLiteMemoryStore(path=DEFAULT_SQLITE_PATH)`（300–411）
 
 **`__init__`（273–291）**
 - `src/memory/long_term.py:274–276` `Path(path)`、建父目录、`sqlite3.connect`（默认 `check_same_thread=True`）。
@@ -112,7 +112,7 @@ MemoryStore(83)  index_turns(session_id, turns)            search(query, session
 
 **`count` / `delete_session` / `close`（360–375）**：`COUNT(*)`，`sqlite3.Error` 返回 0；删除返回 `rowcount`；关闭吞 `sqlite3.Error`。
 
-### 2.5 `build_memory_store(prefer="auto", **kwargs) -> MemoryStore`（378–401）
+### 2.5 `build_memory_store(prefer="auto", **kwargs) -> MemoryStore`（414–437）
 
 - `src/memory/long_term.py:383` `prefer = (prefer or "auto").lower()`。
 - `src/memory/long_term.py:384–391` `es` / `elasticsearch`：构造 `ElasticsearchMemoryStore(**kwargs)` 并 `available()`，失败抛 `RuntimeError`，消息带 `probe_error` 与「改用 `prefer='sqlite'`」提示——**唯一显式失败的分支**。
@@ -154,10 +154,10 @@ build_context(question) → search(question, top_k=3)
 
 ## 6. 注意事项 / 坑
 
-1. **`auto` 分支吞掉 kwargs**：`src/memory/long_term.py:393` 是 `ElasticsearchMemoryStore()`，`url=`/`index=` 只对 `prefer="es"` 生效。
-2. **降级提示打印常量路径**（398），kwargs 换 `path` 时会误导；用 `print` 而非 logging。
-3. **未知 `prefer` 静默当 sqlite**（401），拼错后端名不报错。
-4. **`available()` 对 401/403 也继续建索引**（136），原始状态码被 `_probe_error` 覆盖。
+1. **`auto` 分支吞掉 kwargs**：`src/memory/long_term.py:429` 是 `ElasticsearchMemoryStore()`，`url=`/`index=` 只对 `prefer="es"` 生效。
+2. **降级提示打印常量路径**（434），kwargs 换 `path` 时会误导；用 `print` 而非 logging。
+3. **未知 `prefer` 静默当 sqlite**（437），拼错后端名不报错。
+4. **`available()` 对 401/403 也继续建索引**（153），原始状态码被 `_probe_error` 覆盖。
 5. **`_analyzer` 不可信**：索引已存在（HEAD 200）时不探测 mapping，一律显示 `ik_max_word`。
 6. **ES 写入抛异常、检索静默返回空**（198 vs 220/337）：问题只在「答案不再引用历史」时暴露。
 7. **无 `_id` + 每批 `_refresh`**：重复提交累积重复文档，每轮一次同步 refresh 是写放大。
