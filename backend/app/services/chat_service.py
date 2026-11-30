@@ -31,7 +31,7 @@ async def _pump(sync_gen: Iterator[Event], heartbeat: float) -> AsyncIterator[Ev
         finally:
             asyncio.run_coroutine_threadsafe(queue.put(None), loop).result()
 
-    threading.Thread(target=worker, name="ragcy-stream", daemon=True).start()
+    threading.Thread(target=worker, name="finproof-stream", daemon=True).start()
 
     while True:
         try:
@@ -95,7 +95,7 @@ def stream_answer(pipeline: Any, memory: Any, request: Any, settings: Settings) 
         except Exception:  # noqa: BLE001
             pass
 
-    from agent.graph import HybridAgent
+    from finproof.agent.graph import HybridAgent
 
     agent = HybridAgent(pipeline, model=model, memory=memory, max_steps=6)
     yield ("trace", {"node": "agent", "label": f"混合智能体启动（mode={request.mode}）"})

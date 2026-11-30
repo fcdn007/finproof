@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from typing import Any, List
 
@@ -13,12 +12,6 @@ from app.api.deps import get_pipeline, require_token
 from app.core.config import Settings, get_settings
 
 router = APIRouter(prefix="/kb", tags=["knowledge-base"], dependencies=[Depends(require_token)])
-
-
-def _src(settings: Settings) -> None:
-    p = str(settings.root / "src")
-    if p not in sys.path:
-        sys.path.insert(0, p)
 
 
 @router.get("/stats")
@@ -105,8 +98,7 @@ def versions(settings: Settings = Depends(get_settings)) -> dict:
 
 @router.get("/skills")
 def skills(settings: Settings = Depends(get_settings)) -> dict:
-    _src(settings)
-    from memory.skill import list_skills
+    from finproof.memory.skill import list_skills
 
     items = []
     for s in list_skills():
@@ -125,8 +117,7 @@ def skills(settings: Settings = Depends(get_settings)) -> dict:
 
 @router.get("/skills/{name}")
 def skill_detail(name: str, settings: Settings = Depends(get_settings)) -> dict:
-    _src(settings)
-    from memory.skill import load_skill
+    from finproof.memory.skill import load_skill
 
     try:
         s = load_skill(name)

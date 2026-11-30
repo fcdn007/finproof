@@ -19,10 +19,7 @@ def get_pipeline(settings: Settings = Depends(get_settings)) -> Any:
     if _pipeline is None:
         with _lock:
             if _pipeline is None:
-                import sys
-
-                sys.path.insert(0, str(settings.root / "src"))
-                from pipeline import Pipeline, configs
+                from finproof.pipeline import Pipeline, configs
 
                 _pipeline = Pipeline(settings.data_root, run_config=configs["base"])
     return _pipeline
@@ -33,7 +30,7 @@ def get_memory(settings: Settings = Depends(get_settings)) -> Any:
     if _memory is None:
         with _lock:
             if _memory is None:
-                from memory import MemoryManager
+                from finproof.memory import MemoryManager
 
                 _memory = MemoryManager(prefer=settings.memory_backend)
     return _memory

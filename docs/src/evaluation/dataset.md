@@ -1,7 +1,7 @@
 # dataset.py 分析报告
 
 > 面向：要造评测集、换抽样口径，或要解释「为什么 bm25_doc2query 的 97.5% 不能对外当准确率」的开发者。
-> 覆盖：`src/evaluation/dataset.py`（138 行）
+> 覆盖：`src/finproof/evaluation/dataset.py`（138 行）
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -49,7 +49,7 @@ data/stock_data/databases/chunked_reports/*.json
 
 ### 2.1 路径常量 — `:23–32`
 
-`Path(__file__).resolve().parents[2]`：`dataset.py` 在 `src/evaluation/` 下，`parents[0..2]` 依次是 `evaluation` / `src` / 仓库根，所以两个默认目录都锚在仓库根，**与当前工作目录无关**（扁平布局没有 `ragcy` 这一层）。`DEFAULT_EVAL_DIR` 同时被 CLI 用来找「最新一份评测集」（`src/cli.py:509`）。
+`Path(__file__).resolve().parents[2]`：`dataset.py` 在 `src/finproof/evaluation/` 下，`parents[0..2]` 依次是 `evaluation` / `src` / 仓库根，所以两个默认目录都锚在仓库根，**与当前工作目录无关**（扁平布局没有 `finproof` 这一层）。`DEFAULT_EVAL_DIR` 同时被 CLI 用来找「最新一份评测集」（`src/finproof/cli.py:509`）。
 
 ### 2.2 `build_eval_set(reports_dir=None, sample=150, seed=42, per_chunk=2, min_chars=8, max_chars=80, company=None)` — `:39`
 
@@ -125,22 +125,22 @@ items[0] = {
 
 ## 4. 依赖与配置
 
-只用标准库 `json` / `random` / `re` / `pathlib`，无第三方依赖、无 API key、无环境变量。可调参数全部经 `build_eval_set` 入参，CLI 只暴露三个（`src/cli.py:482–484`）：`--sample`（默认 150）、`--seed`（42）、`--per-chunk`（2）；`min_chars` / `max_chars` / `company` 只能从 Python 调用。
+只用标准库 `json` / `random` / `re` / `pathlib`，无第三方依赖、无 API key、无环境变量。可调参数全部经 `build_eval_set` 入参，CLI 只暴露三个（`src/finproof/cli.py:482–484`）：`--sample`（默认 150）、`--seed`（42）、`--per-chunk`（2）；`min_chars` / `max_chars` / `company` 只能从 Python 调用。
 
 ## 5. 调用关系
 
 | 调用方 | 位置 | 说明 |
 |---|---|---|
-| CLI `eval build` | `src/cli.py:487` / `:489` / `:490` | import → `build_eval_set(...)` → `save_eval_set(items)` 并 echo 路径 |
-| CLI `eval run` | `src/cli.py:509` | 用 `DEFAULT_EVAL_DIR` 找最新 `eval_set_*.json` |
-| 包导出 | `src/evaluation/__init__.py:10` | 导出 `build_eval_set` / `save_eval_set` / `load_eval_set` |
+| CLI `eval build` | `src/finproof/cli.py:487` / `:489` / `:490` | import → `build_eval_set(...)` → `save_eval_set(items)` 并 echo 路径 |
+| CLI `eval run` | `src/finproof/cli.py:509` | 用 `DEFAULT_EVAL_DIR` 找最新 `eval_set_*.json` |
+| 包导出 | `src/finproof/evaluation/__init__.py:10` | 导出 `build_eval_set` / `save_eval_set` / `load_eval_set` |
 
 **不被 Pipeline 调用**：评测集是离线实验产物，不参与主链路增量判定。
 
 ## 6. 注意事项 / 坑
 
 1. **gold 的已知偏差（最重要）**：问题是 LLM **看着该 chunk** 生成的，词面与来源 chunk 天然重叠（实体名、日期、数字常被原样复用）。BM25 只要词面匹配就能命中，所以 `bm25_doc2query` 实测 Hit@1 **97.50%** / MRR **0.9875** 是「同源泄漏 + 增强索引」下的上限，**不能当成泛化能力**，也不能对外当准确率。正确读法是看**配置间相对差异**：`bm25` 55.00% → `bm25_doc2query` 97.50% 说明增强索引在这批题上极强，但不说明它能回答用户真实提问。
-2. **增强索引是第二条捷径**：`bm25_doc2query` 把生成的问句本身也建进索引（`index_variant="augmented"`，`src/retrieval/hybrid.py:67`），等于把题干写进被检索文档。它测的是「用问题找问题」，与「用问题找答案」不是一回事。
+2. **增强索引是第二条捷径**：`bm25_doc2query` 把生成的问句本身也建进索引（`index_variant="augmented"`，`src/finproof/retrieval/hybrid.py:67`），等于把题干写进被检索文档。它测的是「用问题找问题」，与「用问题找答案」不是一回事。
 3. **页级 gold 偏宽松**：同一页有多个 chunk 时，命中任意一块都算对；`chunk_preview` 只截 160 字符，人工复核时看不到完整上下文。
 4. **长度过滤会系统性丢题**：`8 ≤ len ≤ 80` 直接丢掉「营收多少？」（5 字）这类极短问句和长模板问句，评测集不代表真实提问分布。
 5. **配额截断让小报告被高估**：`max(1, round(...))` + 末尾 `[:sample]`，5 条候选的小报告也能拿 1 条（20%），而它可能只占语料 2%。要严格比例应改成最大余数法并去掉 `max(1, ...)`。
@@ -157,7 +157,7 @@ python main.py eval build --sample 40 --seed 42 --per-chunk 2
 ```
 
 ```python
-from evaluation import build_eval_set, save_eval_set, load_eval_set
+from finproof.evaluation import build_eval_set, save_eval_set, load_eval_set
 
 items = build_eval_set(sample=40, seed=42, per_chunk=2)
 print(len(items), items[0]["gold_sha1"], items[0]["gold_page"])

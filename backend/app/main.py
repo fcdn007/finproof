@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes.v1 import chat, evaluation, health, kb
 from app.core.config import get_settings
 
-logger = logging.getLogger("ragcy")
+logger = logging.getLogger("finproof")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
 
@@ -18,7 +18,7 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title=settings.app_name,
         version="0.1.0",
-        description="RAG-cy 财报问答后端：SSE 流式 Agent + 知识库运维接口",
+        description="finproof 财报问答后端：SSE 流式 Agent + 知识库运维接口",
         docs_url="/docs",
     )
     app.add_middleware(

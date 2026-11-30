@@ -3,14 +3,14 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "rag-cy"
+name = "finproof"
 version = "0.1.0"
-description = "企业级财报智能问答系统：MinerU 解析 + 混合检索（BM25/向量 RRF）+ LLM 重排 + 分题型 Prompt"
+description = "财报智能问答：MinerU 解析 + 混合检索（BM25/向量 RRF）+ LLM 重排 + 三层混合 Agent，结论可回溯到 PDF 页码"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
 authors = [{ name = "fcnd007" }]
-keywords = ["rag", "financial-reports", "mineru", "bm25", "faiss", "qwen"]
+keywords = ["financial-reports", "rag", "mineru", "bm25", "faiss", "qwen", "agent", "langgraph"]
 classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -21,13 +21,14 @@ classifiers = [
 dependencies = []
 
 [project.scripts]
-rag-cy = "cli:cli"
+finproof = "finproof.cli:cli"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
 
-# src/ 下的顶层模块（cli.py / pipeline.py）+ 子包（parsing / chunking / ...）
-py-modules = ["cli", "pipeline"]
-
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["finproof*"]
+
+[tool.setuptools.package-data]
+finproof = ["dummy_report.pdf"]

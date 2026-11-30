@@ -54,12 +54,8 @@ async def run_eval(
     settings: Settings = Depends(get_settings),
 ) -> dict:
     """跑一次检索评测（懒加载模型，首次会比较慢）。"""
-    src = str(settings.root / "src")
-    if src not in sys.path:
-        sys.path.insert(0, src)
-
     def _run() -> dict:
-        from evaluation import EvalRunner, load_eval_set
+        from finproof.evaluation import EvalRunner, load_eval_set
 
         base = Path(settings.data_root) / "evaluation"
         items = load_eval_set(base / eval_set)

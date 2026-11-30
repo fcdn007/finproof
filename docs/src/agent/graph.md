@@ -1,7 +1,7 @@
 # graph.py 分析报告 · 三层混合智能体编排
 
 > 面向：要调路由判定、改三条提示词、给状态图加节点，或排查「该走深思熟虑却走了快路」「执行轨迹里少了一个节点」「深思熟虑一次要等五六分钟」的开发者。
-> 覆盖：`src/agent/graph.py`（286 行）里的 `HybridState`、`HybridAgent` 与 LangGraph 装配；被调用的 `FinancialAgent` 只讲对外契约（细节见 `docs/src/agent/planner.md`）。
+> 覆盖：`src/finproof/agent/graph.py`（286 行）里的 `HybridState`、`HybridAgent` 与 LangGraph 装配；被调用的 `FinancialAgent` 只讲对外契约（细节见 `docs/src/agent/planner.md`）。
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -47,7 +47,7 @@ question + session_id + mode
 - 不是工具层，也不是新的检索实现：文件里没有 `from agent.tools import ...`，工具全部由 `FinancialAgent` 持有的 `ToolBox` 提供（`self.toolbox` 在 `:93` 从反应式实例抄过来）。
 - 不是独立的深思熟虑算法：`execute` 里每个子任务就是一次 `self.reactive.run(...)`（`:178–182`），没有单独的规划-反思-重规划循环，也没有子任务之间的依赖调度。
 - 不做并发、不做流式：`execute` 是串行 `for`（`:174`），`synthesize` 是一次非流式的 `chat.completions.create`（`:207–211`）。
-- 不自建客户端、模型或记忆：`self.model` / `self.client` / `self.toolbox` 三行全部取自 `self.reactive`（`:91–93`）；`memory` 由调用方注入（`src/pipeline.py:634–635`）。
+- 不自建客户端、模型或记忆：`self.model` / `self.client` / `self.toolbox` 三行全部取自 `self.reactive`（`:91–93`）；`memory` 由调用方注入（`src/finproof/pipeline.py:634–635`）。
 - 不校验子任务质量：`plan` 只做 `subtasks[:3]`（`:157`）的长度截断，不检查子任务是否可检索、是否重复。
 
 ### 1.3 对外符号一览
@@ -214,26 +214,26 @@ question + session_id + mode
 - **内部模块**：只依赖 `agent.planner.FinancialAgent`（`:19`），且该依赖在模块顶层 import——所以 `graph.py` 被 import 时就会连带加载 `planner`（但不加载 `openai`，客户端是懒建的）。
 - **标准库**：`json` / `time` / `typing`（`:15–17`），无其它第三方 import。
 - **提示词常量**：`ASSESS_PROMPT`（`:23–32`）、`PLAN_PROMPT`（`:34–39`）、`SYNTH_PROMPT`（`:41–49`）。三者都是写死的，改路由口径 / 子任务粒度 / 报告结构只能改源码；`ASSESS_PROMPT` 的输出字段名必须与 `assess` 的 `verdict.get(...)` 键一致。
-- **模式枚举**：`MODES`（`:21`）是唯一权威；`src/cli.py:533` 的 `click.Choice` 与 `app_streamlit.py:109–110` 的 `AGENT_MODES` 是两份副本，新增模式要三处同改。
-- **模型来源**：`model or DASHSCOPE_AGENT_MODEL or DASHSCOPE_CHAT_MODEL or "qwen-plus"`（`src/agent/planner.py:48`）；兼容模式端点是 `https://dashscope.aliyuncs.com/compatible-mode/v1`（`planner.py:15`），`assess` / `plan` / `synthesize` 都复用它。
+- **模式枚举**：`MODES`（`:21`）是唯一权威；`src/finproof/cli.py:533` 的 `click.Choice` 与 `app_streamlit.py:109–110` 的 `AGENT_MODES` 是两份副本，新增模式要三处同改。
+- **模型来源**：`model or DASHSCOPE_AGENT_MODEL or DASHSCOPE_CHAT_MODEL or "qwen-plus"`（`src/finproof/agent/planner.py:48`）；兼容模式端点是 `https://dashscope.aliyuncs.com/compatible-mode/v1`（`planner.py:15`），`assess` / `plan` / `synthesize` 都复用它。
 - **采样温度**：`_chat_json` 默认 `0.1`（`:67`），`synthesize` 单独用 `0.3`（`:210`）。
-- **记忆**：`HybridAgent` 自己不造 `MemoryManager`；`Pipeline.ask_agent` 未传时造 `MemoryManager(prefer="auto")`（`src/pipeline.py:634`）。CLI 在 `finally` 里 `close()`（`src/cli.py:468–470`）。
+- **记忆**：`HybridAgent` 自己不造 `MemoryManager`；`Pipeline.ask_agent` 未传时造 `MemoryManager(prefer="auto")`（`src/finproof/pipeline.py:634`）。CLI 在 `finally` 里 `close()`（`src/finproof/cli.py:468–470`）。
 - **步数预算**：`max_steps`（`:85`）只影响反应式 ReAct 的单轮步数；深思熟虑下每个子任务各自拥有 `max_steps` 的预算，没有「全局总步数」上限。
 
 ## 5. 调用关系
 
 | 调用方 | 位置 | 方式 |
 |---|---|---|
-| `Pipeline.ask_agent` | `src/pipeline.py:612–636` | `on_step=None` 形参（`:620`）→ `from agent import HybridAgent`（`:631`）→ `HybridAgent(...)`（`:635`）→ `agent.run(..., on_step=on_step)`（`:636`） |
-| CLI `agent` 命令 | `src/cli.py:527–574` | `agent_cmd(...)` 定义在 `:535`；`:553–556` 调 `ask_agent(..., mode=mode, on_step=show)`；`show(step)` 定义在 `:542–550`（每步打印工具名/参数/耗时 + 结果前 300 字）；`:559–566` 打印 `trace`；`:567–571` 打印模型/路由/工具数/耗时；`:572–574` 打印记忆统计 |
+| `Pipeline.ask_agent` | `src/finproof/pipeline.py:612–636` | `on_step=None` 形参（`:620`）→ `from agent import HybridAgent`（`:631`）→ `HybridAgent(...)`（`:635`）→ `agent.run(..., on_step=on_step)`（`:636`） |
+| CLI `agent` 命令 | `src/finproof/cli.py:527–574` | `agent_cmd(...)` 定义在 `:535`；`:553–556` 调 `ask_agent(..., mode=mode, on_step=show)`；`show(step)` 定义在 `:542–550`（每步打印工具名/参数/耗时 + 结果前 300 字）；`:559–566` 打印 `trace`；`:567–571` 打印模型/路由/工具数/耗时；`:572–574` 打印记忆统计 |
 | Streamlit | `app_streamlit.py:43–57`、`:103–110`、`:142–164` | `render_trace` 渲染三层轨迹（`:43–57`）；侧栏四档（Agent 自动 / 反应式 / 深思熟虑 / 固定流水线）映射成 `agent_mode`（`:103–110`）；`:151–154` 调 `ask_agent(..., mode=agent_mode)`，`:155–158` 把每个 trace 写进 `st.status` |
-| 包导出 | `src/agent/__init__.py:8`、`:12` | `from agent.graph import MODES, HybridAgent`，并把两者放进 `__all__` |
+| 包导出 | `src/finproof/agent/__init__.py:8`、`:12` | `from agent.graph import MODES, HybridAgent`，并把两者放进 `__all__` |
 
 图内部与反应式引擎之间的调用点：
 
 | 调用点 | 位置 | 说明 |
 |---|---|---|
-| `FinancialAgent(...)` | `src/agent/graph.py:90` | 构造反应式实例，注入同一 `pipeline` / `memory` |
+| `FinancialAgent(...)` | `src/finproof/agent/graph.py:90` | 构造反应式实例，注入同一 `pipeline` / `memory` |
 | `self.reactive.run` | `:136` | 快路整轮执行（默认写记忆） |
 | `self.reactive.run` | `:178–182` | 慢路逐子任务执行（`record_memory=False`） |
 | `self.memory.record_turn` | `:220` | 慢路唯一一次记忆写入 |
@@ -243,7 +243,7 @@ question + session_id + mode
 
 **6.0b 流式分支里 `state = self.assess(state)` 会丢字段**
 
-`run_stream()` 里的 `state` 是普通 dict，不像 LangGraph 的 `invoke()` 会把节点返回值**合并**进状态。`assess` 只返回 `processing_mode / query_type / reason / trace`，若整体替换就会把 `question`、`session_id` 丢掉，`plan` 节点随后 `state["question"]` 直接 `KeyError: 'question'`。手动模式不走 `assess`，所以当时只有 `mode=auto` 会炸。正确写法是 `state.update(self.assess(state))`（`src/agent/graph.py:267`）。
+`run_stream()` 里的 `state` 是普通 dict，不像 LangGraph 的 `invoke()` 会把节点返回值**合并**进状态。`assess` 只返回 `processing_mode / query_type / reason / trace`，若整体替换就会把 `question`、`session_id` 丢掉，`plan` 节点随后 `state["question"]` 直接 `KeyError: 'question'`。手动模式不走 `assess`，所以当时只有 `mode=auto` 会炸。正确写法是 `state.update(self.assess(state))`（`src/finproof/agent/graph.py:267`）。
 
 **6.0 长任务的「看起来卡住」：子任务工具事件透传 + 前端计时**
 
@@ -253,7 +253,7 @@ question + session_id + mode
 2. **`graph.stream` 默认是 updates 模式，必须 `final.update(update)` 才能累积**（`:266–272`）。每一块形如 `{节点名: 该节点的返回}`，`update` 只含本节点改过的键；`:270` 的 `if update:` 过滤空返回，`:271` 才真正 `final.update(update)`，避免 `None` 把已有字段冲掉。若改成 `final = update` 或只保留最后一块，`final_answer` / `subtasks` / `memory` 都会缺字段，且不会报错。
 3. **深思熟虑的每个子任务都是一次完整 ReAct 循环，单子任务可能 100 秒以上**（`:178–182`）。实测三个子任务分别 `134.22 s` / `121.8 s` / `116.18 s`，合计约 `372 s`；整轮（含 `plan` 4.78 s 与 `synthesize` 18.16 s）`397.18 s`、9 次工具调用。慢的主因是子任务里的 `answer_question` 会走完整 RAG（含 LLM 重排），单次 80–95 秒。Streamlit 用 `st.status` 逐条刷 trace（`app_streamlit.py:148–164`）所以有过程反馈，CLI 只在全部结束后打印，等待期完全静默；对外暴露时要配超时或进度提示。
 4. **`_chat_json` 失败时返回 `{}`，链路静默退回反应式，这是有意设计**（`:77–79`）。`assess` 拿不到 `processing_mode` 就默认 `reactive`（`:113`），`plan` 拿不到 `subtasks` 就退化成单子任务（`:156`），问答不会因为协调层挂掉而中断；代价是「本该走慢路的问题被静默快答」，且返回值里没有任何降级标记。要发现降级只能看 stderr 的 `[hybrid] JSON 调用失败：...`（`:78`）或 trace 里缺失的 `plan` / `execute` 节点。
-5. **子任务调用 `reactive.run(..., record_memory=False)`，记忆只在主问题记一条**（`:181`）。若不传该参数，每个子任务都会在 `src/agent/planner.py:202–207` 各写一条 `record_turn`，一次提问产生 3 条记忆、下一轮 `build_context` 被自己的中间结论污染。反应式路径相反：`reactive_node`（`:136`）故意不传，让 planner 用默认 `True` 写入；所以两条路都恰好只写一条，写入口分别落在 `planner.py:203` 与 `graph.py:220`。
+5. **子任务调用 `reactive.run(..., record_memory=False)`，记忆只在主问题记一条**（`:181`）。若不传该参数，每个子任务都会在 `src/finproof/agent/planner.py:202–207` 各写一条 `record_turn`，一次提问产生 3 条记忆、下一轮 `build_context` 被自己的中间结论污染。反应式路径相反：`reactive_node`（`:136`）故意不传，让 planner 用默认 `True` 写入；所以两条路都恰好只写一条，写入口分别落在 `planner.py:203` 与 `graph.py:220`。
 6. **强制模式（reactive / deliberative）会跳过协调层 LLM 调用**（`:103–109`）。此时 `processing_mode` 直接等于 `mode`，`query_type` 由模式硬映射（`:106`：deliberative → `analytical`，reactive → `informational`），`reason` 固定为「用户指定 X 模式」，trace 的 `seconds` 恒为 `0.0`（`:108`）。这省掉一次往返（也省掉一次路由失败的可能），但 trace 里那条「判定」不再是模型的真实判断；做效果归因时不要把强制模式的 trace 当作路由依据，也不要用它评估协调层准确率。
 
 ## 7. 最小使用示例
@@ -263,7 +263,7 @@ question + session_id + mode
 ```python
 from pathlib import Path
 
-from pipeline import Pipeline, configs
+from finproof.pipeline import Pipeline, configs
 
 pipeline = Pipeline(Path("data/stock_data"), run_config=configs["max"])
 result = pipeline.ask_agent(
@@ -321,5 +321,5 @@ python main.py agent "分析中芯国际2023年到2024年盈利能力变化的�
 
 | 日期 | 变更 |
 |---|---|
-| 2026-11-30 | 首次实现：新增 `src/agent/graph.py`，把 `FinancialAgent` 包成「协调层 + 反应式 + 深思熟虑」三层架构；用 LangGraph 的 `StateGraph` 编排 5 个节点（`assess` / `reactive` / `plan` / `execute` / `synthesize`）；`run` 提供 `mode` 三档（`auto` / `reactive` / `deliberative`），强制两档跳过协调层 LLM 调用；`trace` 与 `steps` 分轨返回，分别承载节点轨迹与工具轨迹 |
-| 2026-11-30 | 配套改动：`Pipeline.ask_agent` 增加 `mode` 参数并改调 `HybridAgent`（`src/pipeline.py:612–636`）；CLI `agent` 增加 `--mode`（`src/cli.py:533`）；Streamlit 侧栏四档（`app_streamlit.py:103–110`）；`FinancialAgent.run` 增加 `record_memory`，供子任务关闭记忆写入（`src/agent/planner.py:99–106`、`:203`） |
+| 2026-11-30 | 首次实现：新增 `src/finproof/agent/graph.py`，把 `FinancialAgent` 包成「协调层 + 反应式 + 深思熟虑」三层架构；用 LangGraph 的 `StateGraph` 编排 5 个节点（`assess` / `reactive` / `plan` / `execute` / `synthesize`）；`run` 提供 `mode` 三档（`auto` / `reactive` / `deliberative`），强制两档跳过协调层 LLM 调用；`trace` 与 `steps` 分轨返回，分别承载节点轨迹与工具轨迹 |
+| 2026-11-30 | 配套改动：`Pipeline.ask_agent` 增加 `mode` 参数并改调 `HybridAgent`（`src/finproof/pipeline.py:612–636`）；CLI `agent` 增加 `--mode`（`src/finproof/cli.py:533`）；Streamlit 侧栏四档（`app_streamlit.py:103–110`）；`FinancialAgent.run` 增加 `record_memory`，供子任务关闭记忆写入（`src/finproof/agent/planner.py:99–106`、`:203`） |

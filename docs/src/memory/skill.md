@@ -1,7 +1,7 @@
 # skill.py 分析报告
 
 > 面向：要给智能体增加「从历史会话提炼可复用方法」能力、或排查 `SKILL.md` 生成与注入问题的开发者。  
-> 覆盖：`src/memory/skill.py`（264 行）的数据类、文件格式、`distill_skill()` 提炼流程、`render_skills_block()` 注入块，以及 CLI 与 agent 两侧的接入点。  
+> 覆盖：`src/finproof/memory/skill.py`（264 行）的数据类、文件格式、`distill_skill()` 提炼流程、`render_skills_block()` 注入块，以及 CLI 与 agent 两侧的接入点。  
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -41,8 +41,8 @@ data/stock_data/skills/<slug>/SKILL.md
 **不是什么**
 
 - 不是在线记忆：不参与短期窗口折叠、摘要、长期记忆召回，也不修改会话 JSON；它只在会话结束后读归档。
-- 不是会话归档本身：原文仍由 `src/memory/short_term.py` 的 `msg-NNN` 保存，Skill 只在 frontmatter 里记录来源编号，不复制原文。
-- 不是 agent 工具本体：对模型暴露的 `read_skill` 包装在 `src/agent/tools.py:167–182`，本模块只提供 `load_skill()`。
+- 不是会话归档本身：原文仍由 `src/finproof/memory/short_term.py` 的 `msg-NNN` 保存，Skill 只在 frontmatter 里记录来源编号，不复制原文。
+- 不是 agent 工具本体：对模型暴露的 `read_skill` 包装在 `src/finproof/agent/tools.py:167–182`，本模块只提供 `load_skill()`。
 - 不做版本管理或去重：同一目录只靠「目录是否存在 + `force`」判断，没有 diff、合并、回滚。
 - 不校验占位符是否真的替换了数字：程序只校验说明长度、步骤条数与非空；「不得出现本次具体数值」完全依赖提示词和模型自觉。
 - 不解析 frontmatter 的 `created` 回读：`load_skill()` 没有恢复 `created_at`，所以 `list_skills()` 的「按创建时间倒序」并不是真实创建时间（见 §6）。
@@ -78,7 +78,7 @@ MIN_STEPS = 3
 MAX_STEPS = 5
 ```
 
-- `parents[2]` 从 `src/memory/skill.py` 上溯三层得到仓库根目录，因此无论从项目根还是 `src/` 下启动，路径都稳定。
+- `parents[2]` 从 `src/finproof/memory/skill.py` 上溯三层得到仓库根目录，因此无论从项目根还是 `src/` 下启动，路径都稳定。
 - 目录固定为 `data/stock_data/skills`，已在 `.gitignore:196–197` 中忽略；提炼结果是本地草稿，不进版本库。
 - 三个阈值同时被提示词（`_DISTILL_SYSTEM` 的第 4、5 条）和程序校验（237–240）使用，改阈值时两处会一起生效，但提示词里的「3–5 条」「120 字」是硬编码文字，改常量不会自动改提示词，需要同步修改 42–43 行。
 
@@ -204,7 +204,7 @@ def distill_skill(
 1. **取消息**（206–211）：`turns` 为空时要求 `manager`，否则 `ValueError`；随后 `manager.session(session_id).archive` 逐条 `to_dict()`。取的是**归档**而不是窗口，因此窗口外被折叠的早期消息也能进入提炼。最后过滤正文为空的消息（211）。
 2. **数量门槛**（212–215）：有效消息少于 `min_turns`（默认 2）直接 `ValueError`，并带上会话 ID、实际条数与最低要求。
 3. **组装 payload**（217–221）：`会话编号`、`消息条数`、`已结束的财报问答会话`（`_transcript` 的结果）。payload 用 `json.dumps(ensure_ascii=False)` 作为 user 消息（225）。
-4. **调用模型**（222–229）：system 为 `_DISTILL_SYSTEM`，`temperature=0.1`，`model` 为 `None` 时由 `llm.client.chat()` 回退到 `DASHSCOPE_CHAT_MODEL` 或 `qwen-plus`（`src/llm/client.py:100`）。
+4. **调用模型**（222–229）：system 为 `_DISTILL_SYSTEM`，`temperature=0.1`，`model` 为 `None` 时由 `llm.client.chat()` 回退到 `DASHSCOPE_CHAT_MODEL` 或 `qwen-plus`（`src/finproof/llm/client.py:100`）。
 5. **解析失败**（230–231）：`chat_json` 返回 `None`（模型没给出可解析 JSON）时抛 `ValueError`，不写盘。
 6. **字段清洗**（233–235）：`title`/`description` 去空白；`steps` 逐条转字符串、去空白并**丢弃空串**。
 7. **合规校验**（237–242）：
@@ -294,7 +294,7 @@ sources: ["msg-001", "msg-002", "msg-003", "msg-004", "msg-005", "msg-006", "msg
 | --- | --- |
 | 标准库 | `json`（19）、`re`（20）、`time`（21）、`dataclasses.dataclass/field`（22）、`pathlib.Path`（23）、`typing.Dict/List/Optional`（24） |
 | 项目内模块 | `llm.client.chat_json`（26）；不直接 import `MemoryManager`，`manager` 按鸭子类型使用 `session(id).archive` |
-| 环境变量 | 本模块不直接读取；`chat_json` → `chat()` 会 `load_dotenv()` 并读取 `DASHSCOPE_API_KEY`；模型回退顺序为 `model` → `DASHSCOPE_CHAT_MODEL` → `qwen-plus`（`src/llm/client.py:100`） |
+| 环境变量 | 本模块不直接读取；`chat_json` → `chat()` 会 `load_dotenv()` 并读取 `DASHSCOPE_API_KEY`；模型回退顺序为 `model` → `DASHSCOPE_CHAT_MODEL` → `qwen-plus`（`src/finproof/llm/client.py:100`） |
 | 文件路径 | 默认 `data/stock_data/skills/<slug>/SKILL.md`；可用 `directory` 参数覆盖（测试用临时目录） |
 | 常量阈值 | `MAX_DESCRIPTION_CHARS=120`、`MIN_STEPS=3`、`MAX_STEPS=5`（31–33） |
 | 版本库 | 存储目录已加入 `.gitignore:196–197`，不入库 |
@@ -305,19 +305,19 @@ sources: ["msg-001", "msg-002", "msg-003", "msg-004", "msg-005", "msg-006", "msg
 
 | 调用方 | 位置 | 用途 |
 | --- | --- | --- |
-| `skill distill` 命令 | `src/cli.py:299–328` | 读会话归档 → `distill_skill(...)` → 打印结果与路径；捕获 `ValueError`/`FileExistsError` 转 `ClickException` |
-| `skill list` 命令 | `src/cli.py:331–343` | `list_skills()` → 打印名称、标题、步骤数、来源会话 |
-| `skill show` 命令 | `src/cli.py:346–360` | `load_skill(name)` → 打印完整说明与步骤 |
-| `FinancialAgent._system_messages` | `src/agent/planner.py:69–76` | `render_skills_block()` → 第 2 条 system 消息 |
-| `ToolBox.read_skill` | `src/agent/tools.py:167–182` | 模型调用 `read_skill(name)` → `load_skill(name)` |
+| `skill distill` 命令 | `src/finproof/cli.py:299–328` | 读会话归档 → `distill_skill(...)` → 打印结果与路径；捕获 `ValueError`/`FileExistsError` 转 `ClickException` |
+| `skill list` 命令 | `src/finproof/cli.py:331–343` | `list_skills()` → 打印名称、标题、步骤数、来源会话 |
+| `skill show` 命令 | `src/finproof/cli.py:346–360` | `load_skill(name)` → 打印完整说明与步骤 |
+| `FinancialAgent._system_messages` | `src/finproof/agent/planner.py:69–76` | `render_skills_block()` → 第 2 条 system 消息 |
+| `ToolBox.read_skill` | `src/finproof/agent/tools.py:167–182` | 模型调用 `read_skill(name)` → `load_skill(name)` |
 
 ### 5.2 下游依赖
 
 | 被依赖方 | 位置 | 用途 |
 | --- | --- | --- |
-| `llm.client.chat_json` | `src/llm/client.py:137–145` | 一次提炼调用；内部 `chat()` 负责重试与环境加载 |
-| `MemoryManager.session` | `src/memory/manager.py:78–95` | `distill_skill` 通过 manager 取 `archive` |
-| `ShortTermMemory.archive` | `src/memory/short_term.py` | 提供窗口外的 `Turn` 列表 |
+| `llm.client.chat_json` | `src/finproof/llm/client.py:137–145` | 一次提炼调用；内部 `chat()` 负责重试与环境加载 |
+| `MemoryManager.session` | `src/finproof/memory/manager.py:78–95` | `distill_skill` 通过 manager 取 `archive` |
+| `ShortTermMemory.archive` | `src/finproof/memory/short_term.py` | 提供窗口外的 `Turn` 列表 |
 
 `skill.py` 不反向依赖 CLI 或 agent；`memory/__init__.py:22–28` 会重新导出 `Skill`/`distill_skill`/`list_skills`/`load_skill`/`render_skills_block`（`__all__` 40–44），因此既可 `from memory import ...`，也可显式 `from memory.skill import ...`（CLI 与 planner 都采用延迟导入）。
 
@@ -345,8 +345,8 @@ sources: ["msg-001", "msg-002", "msg-003", "msg-004", "msg-005", "msg-006", "msg
 ### 7.1 从会话提炼
 
 ```python
-from memory.manager import MemoryManager
-from memory.skill import distill_skill
+from finproof.memory.manager import MemoryManager
+from finproof.memory.skill import distill_skill
 
 manager = MemoryManager()          # 默认读 data/stock_data/sessions/*.json
 try:
@@ -373,7 +373,7 @@ python main.py skill show gross-margin-check
 ### 7.2 直接传入消息（测试/离线复盘）
 
 ```python
-from memory.skill import distill_skill
+from finproof.memory.skill import distill_skill
 
 turns = [
     {"role": "user", "text": "帮我核对中芯国际 2025Q3 的毛利率", "msg_id": "msg-001"},
@@ -388,7 +388,7 @@ print(skill.to_dict())
 ### 7.3 读取并注入
 
 ```python
-from memory.skill import list_skills, load_skill, render_skills_block
+from finproof.memory.skill import list_skills, load_skill, render_skills_block
 
 print(render_skills_block(limit=8))   # 直接作为 system prompt 的一段
 skill = load_skill("gross-margin-check")
@@ -399,7 +399,7 @@ print(list_skills())                  # 按 created_at 倒序（见 §6 第 2 �
 ### 7.4 走 agent 工具
 
 ```python
-from agent.tools import ToolBox
+from finproof.agent.tools import ToolBox
 
 box = ToolBox(pipeline)               # pipeline 为已构建的 Pipeline
 box.set_session("skill-demo")

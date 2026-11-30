@@ -1,7 +1,7 @@
 # tracing.py 分析报告
 
 > 面向：要把本地评测结果同步到 LangSmith、或要排查「为什么加了 `--langsmith` 却什么都没上传」的开发者。
-> 覆盖：`src/evaluation/tracing.py`（193 行）
+> 覆盖：`src/finproof/evaluation/tracing.py`（193 行）
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -39,7 +39,7 @@
 
 | 符号 | 行号 | 类型 | 职责 |
 |---|---|---|---|
-| `DATASET_PREFIX` | 18 | 常量 | 默认数据集名前缀 `ragcy-retrieval-eval` |
+| `DATASET_PREFIX` | 18 | 常量 | 默认数据集名前缀 `finproof-retrieval-eval` |
 | `langsmith_enabled()` | 21 | 函数 | 两个环境变量的与判断 |
 | `_client()` | 27 | 函数 | 延迟 import 并返回 `langsmith.Client` |
 | `push_eval_report(report, dataset_name="", force=False)` | 41 | 函数 | 上传数据集与样本，返回数据集名或 `None` |
@@ -84,8 +84,8 @@ return Client()
 
 1. **开关检查**（`:49–53`）：`not force and not langsmith_enabled()` → 打印 `[langsmith] 未启用（需要 LANGSMITH_API_KEY 且 LANGCHAIN_TRACING_V2=true），跳过上报。`，返回 `None`。**不抛异常**（返回 `None`）。注意：CLI 的 `--langsmith` 传的是 `force=True`，会跳过这个开关，缺 key 时由 `Client()` 直接报错——显式传参即显式要求上传。
 2. `_client()`（`:55`）。
-3. 数据集名：`dataset_name or f"{DATASET_PREFIX}-{report['generated_at'][:10]}"`（`:56`）→ 如 `ragcy-retrieval-eval-2026-11-30`，按天分组。
-4. `create_dataset(dataset_name=name, description="RAG-cy 检索效果评测集")`（`:58`）；任何异常都当作「可能已存在」，`list_datasets(dataset_name=name)` 查同名（`:60`），查到就复用 `datasets[0]`，查不到把原异常重新抛出（`:61–62`）。
+3. 数据集名：`dataset_name or f"{DATASET_PREFIX}-{report['generated_at'][:10]}"`（`:56`）→ 如 `finproof-retrieval-eval-2026-11-30`，按天分组。
+4. `create_dataset(dataset_name=name, description="finproof 检索效果评测集")`（`:58`）；任何异常都当作「可能已存在」，`list_datasets(dataset_name=name)` 查同名（`:60`），查到就复用 `datasets[0]`，查不到把原异常重新抛出（`:61–62`）。
 5. 取**第一套配置**的 samples（`:66`，`next(iter(report["configs"].values()))`）——注释说明各配置样本集相同，所以只写一遍。
 6. 去重：先 `client.list_examples(dataset_id=..., limit=None)` 收集已有 `question` 集合（失败则退回全量写入）。
 7. 每条新增样本 `create_example`：`inputs={"question": ...}`，`outputs={"gold_sha1": ..., "gold_page": ...}`；已存在的跳过。
@@ -109,7 +109,7 @@ EvalRunner.run() → report {
 }
         │  push_eval_report(report)
         ▼
-  dataset "ragcy-retrieval-eval-2026-11-30"
+  dataset "finproof-retrieval-eval-2026-11-30"
     ├── example: inputs={question}, outputs={gold_sha1, gold_page}
     └── 只来自第一套配置（40 条，非 120 条）→ return name
 ```
@@ -125,24 +125,24 @@ EvalRunner.run() → report {
 | `LANGSMITH_API_KEY` | 非空即满足条件 1；`Client()` 用它鉴权 |
 | `LANGCHAIN_TRACING_V2` | 必须为 `"true"`（不区分大小写）才满足条件 2 |
 
-**注意 `.env` 不会被本模块加载**：`tracing.py` 只调 `os.getenv`，没有 `load_dotenv`。若本次进程里跑过 hybrid，`VectorRetriever._set_up_llm` 会 `load_dotenv()`（`src/retrieval/hybrid.py:159`），`.env` 才间接生效；只跑 `bm25` 时必须在 shell 里显式 `export`。
+**注意 `.env` 不会被本模块加载**：`tracing.py` 只调 `os.getenv`，没有 `load_dotenv`。若本次进程里跑过 hybrid，`VectorRetriever._set_up_llm` 会 `load_dotenv()`（`src/finproof/retrieval/hybrid.py:159`），`.env` 才间接生效；只跑 `bm25` 时必须在 shell 里显式 `export`。
 
-CLI 入口：`--langsmith` 标志（`src/cli.py:499`），在报告落盘之后调用（`:523–524`）；`push_eval_report` 内部的 `_client()` / `create_dataset` 异常没有兜底，会直接抛到 CLI。
+CLI 入口：`--langsmith` 标志（`src/finproof/cli.py:499`），在报告落盘之后调用（`:523–524`）；`push_eval_report` 内部的 `_client()` / `create_dataset` 异常没有兜底，会直接抛到 CLI。
 
 ## 5. 调用关系
 
 | 调用方 | 位置 | 说明 |
 |---|---|---|
-| CLI `eval run` | `src/cli.py:502` | 与 `EvalRunner` 一起延迟 import |
-| CLI `eval run` | `src/cli.py:523–524` | `if langsmith: push_eval_report(report)` |
-| 包导出 | `src/evaluation/__init__.py:13` | 导出 `langsmith_enabled` / `push_eval_report` |
+| CLI `eval run` | `src/finproof/cli.py:502` | 与 `EvalRunner` 一起延迟 import |
+| CLI `eval run` | `src/finproof/cli.py:523–524` | `if langsmith: push_eval_report(report)` |
+| 包导出 | `src/finproof/evaluation/__init__.py:13` | 导出 `langsmith_enabled` / `push_eval_report` |
 | 外部调用 | `push_eval_report(report, force=True)` | 只配 key、没开 `LANGCHAIN_TRACING_V2` 时强制上传；CLI 未暴露该参数 |
 
 `langsmith_enabled()` 目前没有内部调用方（`push_eval_report` 直接用），导出它是给外部脚本做前置判断用。
 
 ## 6. 注意事项 / 坑
 
-1. **`--force-upload` 不存在**：docstring `:10` 说「只配 key 时用 `--force-upload` 也能传」，但 `src/cli.py` 里没有这个选项，`push_eval_report` 的 `force` 参数也没被 CLI 透传。当前 CLI 只能靠两个环境变量都满足才会上传。
+1. **`--force-upload` 不存在**：docstring `:10` 说「只配 key 时用 `--force-upload` 也能传」，但 `src/finproof/cli.py` 里没有这个选项，`push_eval_report` 的 `force` 参数也没被 CLI 透传。当前 CLI 只能靠两个环境变量都满足才会上传。
 2. **只创建 dataset，不创建 experiment**：没有 `client.create_run` / `evaluate`，LangSmith 面板上看到的是「一堆 example」，**没有每个配置的指标曲线 / 对比实验**。指标只打到本地控制台（`:76`）和本地 `.md`。
 3. **上传内容比 docstring 少**：inputs 只有 `question`（无 `company`），outputs 只有 `gold_sha1` / `gold_page`（无 `retrieved` / `rank`）。想在云端复算 Hit@k 需要自己扩展 `create_example`。
 4. ~~重复推送会产生重复 example~~ **已修复**：实测同一天连推两次把数据集撑到 80 条（40 唯一问题 ×2），现已改为推送前按 `question` 去重；再推一次打印「新增 0 条，已存在跳过 40 条」。已把历史重复的 40 条用 `delete_examples(..., hard_delete=True)` 清掉。
@@ -160,19 +160,19 @@ export LANGCHAIN_TRACING_V2=true
 
 python main.py eval run --eval-set data/stock_data/evaluation/eval_set_40.json \
   --config bm25 --top-k 10 --langsmith
-# [langsmith] 数据集 ragcy-retrieval-eval-2026-11-30 已创建；配置 bm25 指标：{...}
-# [langsmith] 数据集名：ragcy-retrieval-eval-2026-11-30（数据集 id=...）
+# [langsmith] 数据集 finproof-retrieval-eval-2026-11-30 已创建；配置 bm25 指标：{...}
+# [langsmith] 数据集名：finproof-retrieval-eval-2026-11-30（数据集 id=...）
 ```
 
 ```python
 import os
-from evaluation import EvalRunner, load_eval_set, push_eval_report
+from finproof.evaluation import EvalRunner, load_eval_set, push_eval_report
 
 items = load_eval_set("data/stock_data/evaluation/eval_set_40.json")
 report = EvalRunner(top_n=10).run(items, ["bm25", "bm25_doc2query"])
 
 if os.getenv("LANGSMITH_API_KEY"):
-    name = push_eval_report(report, dataset_name="ragcy-eval-20261130", force=True)
+    name = push_eval_report(report, dataset_name="finproof-eval-20261130", force=True)
     print("uploaded:", name)   # 未装 langsmith 会抛 RuntimeError，本地报告不受影响
 else:
     print("跳过：本地报告已生成")
@@ -192,7 +192,7 @@ push_experiment(items, config_name="bm25", top_k=10)   # items 来自 load_eval_
 
 - 数据集不存在时按 `items` 现建；已存在则复用（不会重复写 example）。
 - `target()` 调 `EvalRunner._retrieve(config_name, company, question)`；样本缺 `company` 时退回到库内唯一公司名（`:118–121`）。
-- 实验名形如 `ragcy-retrieval-<config>-<mmdd-HHMM>-<hash>`，附 `metadata={"config", "top_k"}`，便于在仪表板按 config 分组。
+- 实验名形如 `finproof-retrieval-<config>-<mmdd-HHMM>-<hash>`，附 `metadata={"config", "top_k"}`，便于在仪表板按 config 分组。
 - CLI 入口：`main.py eval run … --ls-experiment`，对每个 `--config` 各建一个实验。
 
 对应的仪表板建法：**Datasets → Feedback score → hit@1 / hit@5 / mrr**（不要选 Tracing 源：本项目没有 agent environment，也没有打点 runs）。

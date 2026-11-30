@@ -1,7 +1,7 @@
 # health.py 分析报告
 
 > 面向：要跑「知识库体检」、读懂三项评分与冲突明细，或要调整体检 prompt / 分批策略的开发者。
-> 覆盖：`src/knowledge/health.py`（共 321 行）及其上下游依赖（`src/llm/client.py` 的 `chat_json`、`main.py` 的 `health-check` 命令、`src/pipeline.py` 的路径常量）。
+> 覆盖：`src/finproof/knowledge/health.py`（共 321 行）及其上下游依赖（`src/finproof/llm/client.py` 的 `chat_json`、`main.py` 的 `health-check` 命令、`src/finproof/pipeline.py` 的路径常量）。
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -34,7 +34,7 @@ data/stock_data/databases/knowledge/health_reports/
 ## 1. 模块职责
 
 - **是什么**：一个只读的「知识库质量审计」脚本库。它负责——把分块 JSON 读成统一 chunk 结构（`load_chunks`）、给每一批 chunk 打三项 LLM 分并聚合（`check_*` 三个方法）、按固定权重算总分与等级（`calculate_overall_health_score` / `get_health_level`）、把明细渲染成可读报告并双份落盘（`_report_to_markdown` / `write_report`）。
-- **不是什么**：不改知识库（不重写 chunk、不补内容、不删冲突条目，所有「建议」都只是文本）；不做检索或向量化（不导入 `src.retrieval` / `src.ingestion`）；不自己发 HTTP 请求（全部经 `src/llm/client.py` 的 `chat_json`）；没有 `if __name__ == "__main__"`，也不是独立的 `python -m` 入口（唯一入口是 `main.py` 的 `health-check` 命令）。
+- **不是什么**：不改知识库（不重写 chunk、不补内容、不删冲突条目，所有「建议」都只是文本）；不做检索或向量化（不导入 `src.retrieval` / `src.ingestion`）；不自己发 HTTP 请求（全部经 `src/finproof/llm/client.py` 的 `chat_json`）；没有 `if __name__ == "__main__"`，也不是独立的 `python -m` 入口（唯一入口是 `main.py` 的 `health-check` 命令）。
 
 对外符号清单：
 
@@ -117,7 +117,7 @@ def load_chunks(reports_dir: Path, company: Optional[str] = None) -> List[Dict]:
 
 | 参数 | 默认值 | 用途 |
 |---|---|---|
-| `model` | `None` | 透传给 `chat_json`；`None` 时由 `src/llm/client.py` 的 `chat`（`src/llm/client.py:85`）回落到 `DASHSCOPE_CHAT_MODEL` 环境变量或 `DEFAULT_CHAT_MODEL` |
+| `model` | `None` | 透传给 `chat_json`；`None` 时由 `src/finproof/llm/client.py` 的 `chat`（`src/finproof/llm/client.py:85`）回落到 `DASHSCOPE_CHAT_MODEL` 环境变量或 `DEFAULT_CHAT_MODEL` |
 | `chunks_per_call` | `DEFAULT_CHUNKS_PER_CALL`（40） | 每次 LLM 调用塞多少 chunk，构造时经 `max(1, ...)` 兜底（109） |
 
 - 构造器**不发请求、不读文件**，只存两个字段；真正的 I/O 在 `generate_health_report` 里。
@@ -132,7 +132,7 @@ def load_chunks(reports_dir: Path, company: Optional[str] = None) -> List[Dict]:
 | `_ask` | 122–126 | 组装 system+user 两条 message 调 `chat_json`，无 temperature 覆盖（走默认 0.3） |
 
 - `_format_chunks:115` 是 `text[:MAX_CHUNK_CHARS].replace("\n", " ")`——**先截断再压平**，700 字符之后的内容既不进 prompt 也没有省略标记；单行长度因此约 700 + id/文件名/页码的前缀开销。
-- `_ask` 返回 `Optional[dict]`：`chat_json` 在「LLM 有返回但 JSON 解析不出来」时返回 `None`；「API 报错」则由 `src/llm/client.py` 的 `chat` 直接 `raise RuntimeError`，不会被 `_ask` 吞掉。
+- `_ask` 返回 `Optional[dict]`：`chat_json` 在「LLM 有返回但 JSON 解析不出来」时返回 `None`；「API 报错」则由 `src/finproof/llm/client.py` 的 `chat` 直接 `raise RuntimeError`，不会被 `_ask` 吞掉。
 
 #### 2.6 三项检查
 
@@ -217,7 +217,7 @@ def write_report(report: Dict, output_dir: Path) -> Dict[str, Path]:
 
 - `mkdir(parents=True, exist_ok=True)`（314）建目录；时间戳 `"%Y%m%d_%H%M%S"`（315）同时用于两个文件名（316–317）。
 - JSON 用 `ensure_ascii=False, indent=2`（319），中文可读；Markdown 由 `_report_to_markdown` 渲染后 `write_text(..., encoding="utf-8")`（320）。
-- 返回 `{"json": json_path, "markdown": md_path}`，CLI 直接打印这两个路径（`src/cli.py:190`）。
+- 返回 `{"json": json_path, "markdown": md_path}`，CLI 直接打印这两个路径（`src/finproof/cli.py:190`）。
 - 时间戳精度只到秒：同一秒内连跑两次会**互相覆盖**。
 
 ## 3. 数据流
@@ -260,30 +260,30 @@ write_report(311) → health_reports/health_report_20261130_171112.{json,md}
 | 类别 | 内容 | 说明 |
 |---|---|---|
 | 标准库 | `json`(18)、`datetime`(19)、`pathlib.Path`(20)、`typing.{Dict, Iterable, List, Optional}`(21) | 无 `logging`，全部输出走 `print`（243–252） |
-| 项目内模块 | `from llm.client import chat_json`（23） | 唯一项目内依赖；`chat_json` 定义在 `src/llm/client.py:137–145`，内部 `chat` + `extract_json_object` |
-| 第三方库 | 无直接导入 | DashScope SDK 只在 `src/llm/client.py` 的 `chat` 内部 `import dashscope` |
-| 环境变量 | `DASHSCOPE_API_KEY`（间接，必须） | 缺失时 `src/llm/client.py` 的 `chat` 抛 `RuntimeError("未配置 DASHSCOPE_API_KEY ...")` |
+| 项目内模块 | `from llm.client import chat_json`（23） | 唯一项目内依赖；`chat_json` 定义在 `src/finproof/llm/client.py:137–145`，内部 `chat` + `extract_json_object` |
+| 第三方库 | 无直接导入 | DashScope SDK 只在 `src/finproof/llm/client.py` 的 `chat` 内部 `import dashscope` |
+| 环境变量 | `DASHSCOPE_API_KEY`（间接，必须） | 缺失时 `src/finproof/llm/client.py` 的 `chat` 抛 `RuntimeError("未配置 DASHSCOPE_API_KEY ...")` |
 | 环境变量 | `DASHSCOPE_CHAT_MODEL`（间接，可选） | `model=None` 时的回落顺序：`DASHSCOPE_CHAT_MODEL` → `DEFAULT_CHAT_MODEL` |
 | 常量 | `DEFAULT_CHUNKS_PER_CALL=40`(25)、`MAX_CHUNK_CHARS=700`(26) | 前者可被构造参数覆盖，后者写死 |
-| 输入路径 | `Pipeline.paths.documents_dir` = `databases/chunked_reports`（`src/pipeline.py:39`） | CLI 传 `pipeline.paths.documents_dir`（`src/cli.py:175`） |
-| 输入路径（问题） | `data/stock_data/questions.json`（`src/cli.py:181`） | 只取 `text` 或 `question` 字段（`src/cli.py:184`） |
-| 输出路径 | `Pipeline.paths.health_report_path` = `databases/knowledge/health_reports`（`src/pipeline.py:56`） | `write_report` 自己再 `mkdir`（314） |
+| 输入路径 | `Pipeline.paths.documents_dir` = `databases/chunked_reports`（`src/finproof/pipeline.py:39`） | CLI 传 `pipeline.paths.documents_dir`（`src/finproof/cli.py:175`） |
+| 输入路径（问题） | `data/stock_data/questions.json`（`src/finproof/cli.py:181`） | 只取 `text` 或 `question` 字段（`src/finproof/cli.py:184`） |
+| 输出路径 | `Pipeline.paths.health_report_path` = `databases/knowledge/health_reports`（`src/finproof/pipeline.py:56`） | `write_report` 自己再 `mkdir`（314） |
 | 输出文件名 | `health_report_<YYYYmmdd_HHMMSS>.json` / `.md`（316–317） | 秒级时间戳，不覆盖旧报告，但同秒会撞名 |
 
 ## 5. 调用关系
 
 上游（谁调用它）——全仓库只有 `main.py` 的 `health-check` 命令一个入口，没有测试或其它模块引用：
 
-- `src/cli.py:163` `@cli.command('health-check')`，选项 `--company` / `--max-chunks` / `--chunks-per-call` / `--model`（164–167），函数体在 `src/cli.py:168–190`。
-- `src/cli.py:171` 函数内延迟导入：`from knowledge.health import KnowledgeBaseHealthChecker, load_chunks, write_report`。
-- `src/cli.py:174` `Pipeline(root_path)` → `src/cli.py:175` `load_chunks(pipeline.paths.documents_dir, company=company)`。
-- `src/cli.py:176–177` 若给了 `--max-chunks`，`chunks = chunks[:max_chunks]`（截断发生在 `load_chunks` 之后）。
-- `src/cli.py:180–184` 读 `questions.json`，`[item.get('text') or item.get('question') for item in ...]`。
-- `src/cli.py:186` `KnowledgeBaseHealthChecker(model=model, chunks_per_call=chunks_per_call)`；`src/cli.py:187` `generate_health_report(chunks, [...])`；`src/cli.py:188` `write_report(report, pipeline.paths.health_report_path)`。
+- `src/finproof/cli.py:163` `@cli.command('health-check')`，选项 `--company` / `--max-chunks` / `--chunks-per-call` / `--model`（164–167），函数体在 `src/finproof/cli.py:168–190`。
+- `src/finproof/cli.py:171` 函数内延迟导入：`from knowledge.health import KnowledgeBaseHealthChecker, load_chunks, write_report`。
+- `src/finproof/cli.py:174` `Pipeline(root_path)` → `src/finproof/cli.py:175` `load_chunks(pipeline.paths.documents_dir, company=company)`。
+- `src/finproof/cli.py:176–177` 若给了 `--max-chunks`，`chunks = chunks[:max_chunks]`（截断发生在 `load_chunks` 之后）。
+- `src/finproof/cli.py:180–184` 读 `questions.json`，`[item.get('text') or item.get('question') for item in ...]`。
+- `src/finproof/cli.py:186` `KnowledgeBaseHealthChecker(model=model, chunks_per_call=chunks_per_call)`；`src/finproof/cli.py:187` `generate_health_report(chunks, [...])`；`src/finproof/cli.py:188` `write_report(report, pipeline.paths.health_report_path)`。
 
 下游（它调用谁）：
 
-- `llm.client.chat_json`（`src/knowledge/health.py:123–126` 的 `_ask`）→ `src/llm/client.py:144` `chat(...)`、`src/llm/client.py:145` `extract_json_object(content)`。
+- `llm.client.chat_json`（`src/finproof/knowledge/health.py:123–126` 的 `_ask`）→ `src/finproof/llm/client.py:144` `chat(...)`、`src/finproof/llm/client.py:145` `extract_json_object(content)`。
 - `json.dump(report, handle, ensure_ascii=False, indent=2)`（318–319）、`Path.mkdir(parents=True, exist_ok=True)`（314）、`Path.write_text`（320）。
 - 模块内部：`generate_health_report`(241) → `check_missing_knowledge`(245) / `check_outdated_knowledge`(248) / `check_conflicting_knowledge`(251) → 各自 `_batches`(120) → `_format_chunks`(116) → `_ask`(122) → `chat_json`；回到 241 → `calculate_overall_health_score`(254) / `get_health_level`(257) / `generate_recommendations`(261)。
 - `write_report`(311) → `_report_to_markdown`(320 调用，定义 267)。
@@ -292,7 +292,7 @@ write_report(311) → health_reports/health_report_20261130_171112.{json,md}
 
 - **覆盖率不是「全库覆盖率」**：`check_missing_knowledge` 把**全部问题**塞进每一批（136–139），LLM 只能看到当前 40 块，报出的「缺失」是「这 40 块里没有」；最后再对各批分数取平均（149）。批数（≈ `chunk 数 / 40`）直接决定分数，`--max-chunks` 一改分数就不可比。
 - **JSON 解析失败被静默吞掉**：`if not payload: continue`（140 / 164 / 191）。某一批 `chat_json` 返回 `None` 时该批既不计分也不计问题；若所有批都失败，`scores` 为空 → 返回 `0.0`（149 / 173 / 200），最终报告会写成「健康度 0.0 / 需要改进」，看起来像知识库极差，实则是解析故障。
-- **API 异常则会整体中断**：`src/llm/client.py` 的 `chat` 在 429 重试耗尽或非 2xx 时 `raise RuntimeError`，`_ask`(122–126) 不捕获，`generate_health_report`(241) 也没有 `try`——已经跑完的批结果全部丢失，没有断点续跑或缓存。
+- **API 异常则会整体中断**：`src/finproof/llm/client.py` 的 `chat` 在 429 重试耗尽或非 2xx 时 `raise RuntimeError`，`_ask`(122–126) 不捕获，`generate_health_report`(241) 也没有 `try`——已经跑完的批结果全部丢失，没有断点续跑或缓存。
 - **时效检查不可复现**：`check_outdated_knowledge` 把 `datetime.now()` 写进 prompt（162）。同一份知识库在不同日期跑，`freshness_score` 会变；本次 `0.32` 的直接原因就是系统时间 `2026-11-30` 时知识库里最新数据只到 2025Q1（详见产物里的「时效/口径明细」）。
 - **冲突只做公司内**：`check_conflicting_knowledge` 按 `chunk["company"]` 分组（182–184），跨公司的同名指标（如两家公司的毛利率口径）永远不会被放在同一个 prompt 里。
 - **分批会把冲突切散**：`_batches`（119–120）按列表顺序硬切，同一指标 A 报告与 B 报告若恰好落在相邻两批，冲突检不出来；`load_chunks` 的排序（79）决定切点，换文件名可能换结论。
@@ -303,7 +303,7 @@ write_report(311) → health_reports/health_report_20261130_171112.{json,md}
 - **LLM 幻觉的 id 不做校验**：`outdated_knowledge[].chunk_id` / `conflicting_knowledge[].chunk_ids` 原样进报告，没有与输入 chunk 的 id 集合比对；Markdown 的冲突小节（291–293）甚至不展示 `chunk_ids`，只展示 `conflicting_content`，无法回查。
 - **同秒重跑互相覆盖**：`write_report:315` 时间戳只到秒，同一秒内调用两次会覆盖前一份 JSON/Markdown（旧报告不会被清理，目录会持续堆积）。
 - **`_clamp` 不防 NaN**：`float("nan")` 能通过转换，`max(0.0, min(1.0, nan))` 返回 `nan`，再参与 `sum/len` 会污染整批均值；`get_health_level(nan)` 的所有比较为 False，会落到「需要改进」。
-- **`--max-chunks` 不是抽样**：`src/cli.py:176–177` 只是 `chunks[:max_chunks]`，而 `chunks` 按文件名排序，所以永远只覆盖靠前的几份报告，不能代表全库。
+- **`--max-chunks` 不是抽样**：`src/finproof/cli.py:176–177` 只是 `chunks[:max_chunks]`，而 `chunks` 按文件名排序，所以永远只覆盖靠前的几份报告，不能代表全库。
 - **无 logging**：进度全部 `print`（243–252），作为库被调用时无法静音或重定向；与项目其它模块的 `logging` 风格不一致。
 
 ## 7. 最小使用示例
@@ -332,7 +332,7 @@ data/stock_data/databases/knowledge/health_reports/health_report_<YYYYmmdd_HHMMS
 
 ```python
 from pathlib import Path
-from knowledge.health import KnowledgeBaseHealthChecker, load_chunks, write_report
+from finproof.knowledge.health import KnowledgeBaseHealthChecker, load_chunks, write_report
 
 chunks = load_chunks(Path("data/stock_data/databases/chunked_reports"))[:40]
 queries = ["中芯国际2024年营业收入和毛利率是多少？",
@@ -349,7 +349,7 @@ print(paths["markdown"])
 只跑单项（不发完整报告，便于调试 prompt）：
 
 ```python
-from knowledge.health import KnowledgeBaseHealthChecker, load_chunks
+from finproof.knowledge.health import KnowledgeBaseHealthChecker, load_chunks
 
 chunks = load_chunks(Path("data/stock_data/databases/chunked_reports"))[:40]
 checker = KnowledgeBaseHealthChecker(chunks_per_call=40)

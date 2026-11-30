@@ -20,7 +20,7 @@ class Settings(BaseSettings):
         case_sensitive=False,
     )
 
-    app_name: str = "RAG-cy API"
+    app_name: str = "finproof API"
     host: str = "127.0.0.1"
     port: int = 8000
     debug: bool = False

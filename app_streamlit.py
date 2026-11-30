@@ -5,16 +5,13 @@
 运行：streamlit run app_streamlit.py
 """
 import json
-import sys
 from pathlib import Path
 
 import streamlit as st
 
-# src-layout：把 src/ 加入搜索路径，保证 `streamlit run app_streamlit.py` 能找到 pipeline / memory 等模块
-sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-
-from pipeline import Pipeline, max_config
-from memory import MemoryManager
+# 需要先 `pip install -e .`（src-layout 的可编辑安装），因此不再有 sys.path 魔法
+from finproof.pipeline import Pipeline, max_config
+from finproof.memory import MemoryManager
 
 ROOT_PATH = Path("data/stock_data")
 
@@ -91,11 +88,11 @@ def render_answer(answer: dict) -> None:
             )
 
 
-st.set_page_config(page_title="RAG-cy 财报问答", layout="wide")
+st.set_page_config(page_title="finproof 财报问答", layout="wide")
 
 st.markdown("""
 <div style='background: linear-gradient(90deg, #7b2ff2 0%, #f357a8 100%); padding: 18px 0; border-radius: 12px; text-align: center;'>
-    <h2 style='color: white; margin: 0;'>📊 RAG-cy 企业财报智能问答</h2>
+    <h2 style='color: white; margin: 0;'>📊 finproof 企业财报智能问答</h2>
     <div style='color: #fff; font-size: 15px;'>MinerU 解析 · 混合检索(RRF) · LLM 重排 · 分级记忆 · 页码引用</div>
 </div>
 """, unsafe_allow_html=True)

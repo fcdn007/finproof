@@ -1,1 +1,1 @@
-"""RAG-cy FastAPI 后端。"""
+"""finproof FastAPI 后端。"""

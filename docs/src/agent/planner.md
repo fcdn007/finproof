@@ -1,7 +1,7 @@
 # planner.py 分析报告
 
 > 面向：要调 Agent 的步数 / 模型 / 温度、改系统提示词，或排查「模型不查库直接答」「工具明明报错却给了答案」「多轮追问答非所问」「方法清单没被用上」的开发者。
-> 覆盖：`src/agent/planner.py`（232 行）
+> 覆盖：`src/finproof/agent/planner.py`（232 行）
 > 最后更新：2026-12-01（新增 `needs_evidence()` 与首轮 `tool_choice=required` 强制取证）
 
 ## 0. 一句话定位
@@ -41,8 +41,8 @@ record_memory=True 时 record_turn(...) → {final_answer, steps, model, elapsed
 **不是什么**
 
 - 不是 Agent 框架：没有工具注册中心、没有 planner/executor 分层、没有反思或重规划、没有并行工具调用、没有流式（不传 `stream=True`）。
-- 不实现工具，也不校验业务答案：检索在 `src/agent/tools.py`，页码校验在 `src/qa/processor.py`。
-- 不做业务级重试：`chat.completions.create`（`:119–125`）没有显式重试/退避，超时、限流、鉴权错误直接抛给调用方（OpenAI SDK 自身的默认重试仍会生效）；CLI 只在 `finally` 里关记忆（`src/cli.py:557–558`），Streamlit 兜底成 `answer = {"final_answer": "-"}`（`app_streamlit.py:170–172`）。
+- 不实现工具，也不校验业务答案：检索在 `src/finproof/agent/tools.py`，页码校验在 `src/finproof/qa/processor.py`。
+- 不做业务级重试：`chat.completions.create`（`:119–125`）没有显式重试/退避，超时、限流、鉴权错误直接抛给调用方（OpenAI SDK 自身的默认重试仍会生效）；CLI 只在 `finally` 里关记忆（`src/finproof/cli.py:557–558`），Streamlit 兜底成 `answer = {"final_answer": "-"}`（`app_streamlit.py:170–172`）。
 - 不是无状态：`_client` 缓存在实例上（`:53`），`steps` 随返回值带走（可能很大，见 §6.14）。
 - 不判断方法是否适用：清单无条件注入，由模型自己判断「当前问题与哪条描述相符」；没有门控、没有相似度过滤。
 
@@ -106,20 +106,20 @@ record_memory=True 时 record_turn(...) → {final_answer, steps, model, elapsed
 2. **方法清单**（`:69–76`）：
    ```python
    try:
-       from memory.skill import render_skills_block
+       from finproof.memory.skill import render_skills_block
        skills_block = render_skills_block()
    except Exception:  # noqa: BLE001 - 方法库不可用不应阻断问答
        skills_block = ""
    if skills_block:
        messages.append({"role": "system", "content": skills_block})
    ```
-   - `render_skills_block()` 默认最多 8 条，每条形如 `- name（title）：description`，前缀是「以下是此前会话沉淀下来的核对方法（Skill）。若当前问题与某条描述相符，先用 read_skill 取出它的步骤，再按步骤执行：」（`src/memory/skill.py:161–173`）。
+   - `render_skills_block()` 默认最多 8 条，每条形如 `- name（title）：description`，前缀是「以下是此前会话沉淀下来的核对方法（Skill）。若当前问题与某条描述相符，先用 read_skill 取出它的步骤，再按步骤执行：」（`src/finproof/memory/skill.py:161–173`）。
    - **只给清单，不给步骤**：这是刻意的分层——步骤可能很长，全部注入会挤占上下文；模型先判断相关性，再用 `read_skill(name)` 取完整步骤。
    - **失败降级**：`import` 或渲染抛任何异常都会被 `except Exception` 吞掉，`skills_block = ""`，不追加消息，问答继续。方法目录为空时 `render_skills_block()` 也返回 `""`，同样不追加。也就是说「没有方法库」和「方法库坏了」在消息层面表现一致，都不会阻断主流程，但排查时要区分（前者正常，后者应看日志/单独调 `render_skills_block()`）。
 3. **记忆块**（`:77–95`）：
    - `memory is None` 直接返回（`:77–78`）；`build_context` 抛异常只打印并退回「无记忆」模式（`:79–83`），不阻断问答。
    - `ctx["block"]` 非空时加**显式免责声明**（`:84–95`）：「以下是同一会话的历史对话，仅用于理解指代关系与上下文连续性。它是『过去说过的话』，不是知识库事实：其中的数字可能有误，任何数值结论都必须重新调用工具检索原文后再给出。」这条是踩坑后加的（见 §6.2）。
-   - `block` 的来源是 `MemoryManager.build_context`：`【对话记忆】` + `【长期记忆（历史对话中检索到的事实）】` 两段（`src/memory/manager.py:131–137`），并在 `stats` 里回报 `injected_tokens` / `naive_tokens`（`src/memory/manager.py:144–156`）。
+   - `block` 的来源是 `MemoryManager.build_context`：`【对话记忆】` + `【长期记忆（历史对话中检索到的事实）】` 两段（`src/finproof/memory/manager.py:131–137`），并在 `stats` 里回报 `injected_tokens` / `naive_tokens`（`src/finproof/memory/manager.py:144–156`）。
 
 组合结果：
 
@@ -184,20 +184,20 @@ record_memory=True 时 record_turn(...) → {final_answer, steps, model, elapsed
 ## 4. 依赖与配置（内部模块 / 第三方 / 环境变量 / 路径）
 
 - **第三方**：`openai`（`:59` 懒加载，仅用 `OpenAI` 客户端）。其余只有 `json` / `os` / `time` / `typing`（`:10–13`）。
-- **内部**：`agent.tools.ToolBox`（`:45`，懒加载）；`memory.skill.render_skills_block`（`:70`，懒加载）；`Pipeline.answer_single_question` / `check_databases` 经工具间接调用；`MemoryManager` 由 `Pipeline.ask_agent` 传入（`src/pipeline.py:612–635`）。
-- **环境变量**：`DASHSCOPE_API_KEY`（必需，`:61–63`）、`DASHSCOPE_AGENT_MODEL`（可选，`:48`）、`DASHSCOPE_CHAT_MODEL`（可选，`:16`）；`ES_URL` / `RAGCY_MEMORY_INDEX` 随记忆后端生效（`src/memory/long_term.py:29–30`）。
+- **内部**：`agent.tools.ToolBox`（`:45`，懒加载）；`memory.skill.render_skills_block`（`:70`，懒加载）；`Pipeline.answer_single_question` / `check_databases` 经工具间接调用；`MemoryManager` 由 `Pipeline.ask_agent` 传入（`src/finproof/pipeline.py:612–635`）。
+- **环境变量**：`DASHSCOPE_API_KEY`（必需，`:61–63`）、`DASHSCOPE_AGENT_MODEL`（可选，`:48`）、`DASHSCOPE_CHAT_MODEL`（可选，`:16`）；`ES_URL` / `FINPROOF_MEMORY_INDEX` 随记忆后端生效（`src/finproof/memory/long_term.py:29–30`）。
 - **端点**：写死为 DashScope 兼容模式（`:15`），无法用配置切换到 OpenAI/其它厂商；要换厂商得改常量或加参数。
-- **参数面**：`model`、`max_steps`、`temperature`、`session_id`、`on_step`、`record_memory`。`session_id` 同时用于记忆读写（`:112`、`:204`），CLI 默认 `agent-cli`（`src/cli.py:529`）。
-- **方法库路径**：不在本文件配置，固定走 `src/memory/skill.py` 的 `data/stock_data/skills`（`:29`）；`render_skills_block` 的 `limit` 默认 8，`planner` 不传参。
+- **参数面**：`model`、`max_steps`、`temperature`、`session_id`、`on_step`、`record_memory`。`session_id` 同时用于记忆读写（`:112`、`:204`），CLI 默认 `agent-cli`（`src/finproof/cli.py:529`）。
+- **方法库路径**：不在本文件配置，固定走 `src/finproof/memory/skill.py` 的 `data/stock_data/skills`（`:29`）；`render_skills_block` 的 `limit` 默认 8，`planner` 不传参。
 
 ## 5. 调用关系
 
 | 调用方 | 位置 | 方式 |
 |---|---|---|
-| `Pipeline.ask_agent` | `src/pipeline.py:612–636` | 构造 `HybridAgent`（`:631–635`）后调 `agent.run(question, session_id=..., mode=mode, on_step=on_step)`（`:636`，`on_step` 形参在 `:620`）；反应式路径由 `HybridAgent.reactive_node` 调 `FinancialAgent.run`（`src/agent/graph.py:136–140`），深思熟虑子任务调 `run(..., record_memory=False)`（`graph.py:178–182`） |
-| CLI `agent` 命令 | `src/cli.py:527–574` | `MemoryManager(prefer=...)` + `Pipeline(_data_root(), run_config=configs['max'])` → `ask_agent(..., mode=mode, on_step=show)`（`553–556`）；`show()` 定义在 `542–550`，**已接通 on_step**：反应式每次工具调用实时打印（`graph.py:139`），深思熟虑每个子任务完成也回调（`graph.py:183–192`）；结束再在 `560–566` 逐条打印 `trace` |
+| `Pipeline.ask_agent` | `src/finproof/pipeline.py:612–636` | 构造 `HybridAgent`（`:631–635`）后调 `agent.run(question, session_id=..., mode=mode, on_step=on_step)`（`:636`，`on_step` 形参在 `:620`）；反应式路径由 `HybridAgent.reactive_node` 调 `FinancialAgent.run`（`src/finproof/agent/graph.py:136–140`），深思熟虑子任务调 `run(..., record_memory=False)`（`graph.py:178–182`） |
+| CLI `agent` 命令 | `src/finproof/cli.py:527–574` | `MemoryManager(prefer=...)` + `Pipeline(_data_root(), run_config=configs['max'])` → `ask_agent(..., mode=mode, on_step=show)`（`553–556`）；`show()` 定义在 `542–550`，**已接通 on_step**：反应式每次工具调用实时打印（`graph.py:139`），深思熟虑每个子任务完成也回调（`graph.py:183–192`）；结束再在 `560–566` 逐条打印 `trace` |
 | Streamlit | `app_streamlit.py:151–158` | `ask_agent(..., mode=agent_mode)`（`:151–154`），每个 `trace` 写进 `st.status`（`:155–158`） |
-| 包导出 | `src/agent/__init__.py:3` | `from agent import FinancialAgent, SYSTEM_PROMPT` |
+| 包导出 | `src/finproof/agent/__init__.py:3` | `from agent import FinancialAgent, SYSTEM_PROMPT` |
 
 `run` 内部的调用点：`_system_messages`（`:111`）、`client`（`:119`）、`tool_map[...]`（`:163`）、`on_step`（`:172–173`）、`memory.record_turn`（`:204`）、`memory.stats`（`:205`）。
 
@@ -213,7 +213,7 @@ record_memory=True 时 record_turn(...) → {final_answer, steps, model, elapsed
 
 1. **工具报错后模型用训练记忆编造**（实测回答「2024 年报尚未发布」）：现在三层——`SYSTEM_PROMPT` 规则 6（`:29`）、error 后的 system 提醒（`:175–184`）、全失败覆盖（`:188–193`）。删掉任何一层，幻觉都会回来。
 2. **长期记忆把错误答案带回下一轮**：`_system_messages` 的免责声明（`:84–95`，措辞在 `:89–91`）+ 清理测试会话（`memory.reset_session` / `delete_session`）双管齐下。但失败轮仍会被写入（见 §6.9），所以清理是运维动作，不是代码保证。
-3. **`HybridRetriever` 构造参数错误**：第一版给 `reranking_model` / `api_provider` 传参直接 `AttributeError`；现已在 `src/agent/tools.py:63–72` 对齐真实签名。
+3. **`HybridRetriever` 构造参数错误**：第一版给 `reranking_model` / `api_provider` 传参直接 `AttributeError`；现已在 `src/finproof/agent/tools.py:63–72` 对齐真实签名。
 4. **LLM 重排单次 77 秒**：`tools.py:68–70` 关掉 `llm_reranking` 后单次检索 0.3 秒级；这是 Agent 能多步迭代的前提。`search_reports` 的 description 也已同步改成「不重排，快」（`tools.py:217–220`）。
 5. **未知工具导致 `elapsed` 未绑定（已修）**：旧 `if fn is None` 分支不赋值 `elapsed`，后面的 `step_info` 直接引用——首次即命中未知工具名会 `UnboundLocalError`，若之前有成功调用则沿用上一条耗时。现在 `elapsed = 0.0` 在分支前初始化（`:157`），未知工具只回 error JSON、`seconds` 记 0（`:158–159`）。
 6. **`_tool_map` 死代码已删**：旧版有一行 `{s.name: s.func for s in self.toolbox.specs()}` 的辅助方法，而 `run` 自己重算一遍（现 `:107–109`），改错地方不会生效。该方法是纯冗余，已整体删除。
@@ -227,8 +227,8 @@ record_memory=True 时 record_turn(...) → {final_answer, steps, model, elapsed
 11. **空回答直接返回空串**：`msg.content` 为空且无 `tool_calls` 时 `final_text = ""` 并 `break`（`:129–131`），不会走 `for...else` 的兜底文案，最终 `final_answer` 是空字符串。
 12. **没有显式 API 重试 / 退避**：`:119–125` 的超时、429、401 直接抛出 `run`（只靠 OpenAI SDK 的默认重试）；调用方要自己兜底（Streamlit `app_streamlit.py:170–172` 就是兜成 `{"final_answer": "-"}`）。
 13. **工具串行执行**（`:148`）：同一 assistant 消息里的多个 `tool_calls` 逐个跑，多个失败会连续插入多条相同的 system 提醒，进一步挤占上下文。
-14. **`steps` 体积大**：`steps[*].result` 是完整工具输出（≤6000 字符/条，`tools.py:39`），6 步最多约 36k 字符随返回值进前端；CLI 只打印前 300（`src/cli.py:550`），Streamlit 的 `status` 也是短摘要。
-15. **`record_memory=False` 供混合智能体的子任务复用，避免一次提问写多条记忆**：判断点在 `:202`（`if self.memory is not None and record_memory`）。`graph.py` 的 `execute` 对每个子任务调 `self.reactive.run(..., record_memory=False)`（`src/agent/graph.py:178–182`），记忆只在 `synthesize` 汇总后写一条（`:205`）；若子任务也写，一次慢路提问会留下 1 + N 条记录，下一轮 `build_context` 会把中间结论当成「过去说过的话」注入。直接调 `FinancialAgent` 时保持默认 `True` 即可。
+14. **`steps` 体积大**：`steps[*].result` 是完整工具输出（≤6000 字符/条，`tools.py:39`），6 步最多约 36k 字符随返回值进前端；CLI 只打印前 300（`src/finproof/cli.py:550`），Streamlit 的 `status` 也是短摘要。
+15. **`record_memory=False` 供混合智能体的子任务复用，避免一次提问写多条记忆**：判断点在 `:202`（`if self.memory is not None and record_memory`）。`graph.py` 的 `execute` 对每个子任务调 `self.reactive.run(..., record_memory=False)`（`src/finproof/agent/graph.py:178–182`），记忆只在 `synthesize` 汇总后写一条（`:205`）；若子任务也写，一次慢路提问会留下 1 + N 条记录，下一轮 `build_context` 会把中间结论当成「过去说过的话」注入。直接调 `FinancialAgent` 时保持默认 `True` 即可。
 16. **方法清单无条件注入、且最多 8 条**：`render_skills_block(limit=8)` 不按当前问题过滤，清单里可能有大量无关方法，白占 system token；超过 8 条时更早的 skill 被静默截掉（`list_skills()` 的顺序还不是真实创建时间，见 `docs/src/memory/skill.md` §6）。方法库大了之后要么加相关性筛选，要么把 `limit` 调小。
 17. **方法库故障对模型不可见**：`render_skills_block()` 的 import/读盘异常在 `:69–74` 被吞掉，表现和「没有方法」完全一样；排查「模型为什么不用 skill」时，先单独调 `render_skills_block()` 看返回是否为空，再确认 system prompt 里有没有第 2 条消息。注意 `read_skill` 的错误提示写的是 `list_skills`，那不是 agent 工具，模型无法自救（见 `docs/src/agent/tools.md` §6.14）。
 
@@ -237,9 +237,9 @@ record_memory=True 时 record_turn(...) → {final_answer, steps, model, elapsed
 ```python
 from pathlib import Path
 
-from agent import FinancialAgent
-from memory import MemoryManager
-from pipeline import Pipeline, configs
+from finproof.agent import FinancialAgent
+from finproof.memory import MemoryManager
+from finproof.pipeline import Pipeline, configs
 
 pipeline = Pipeline(Path("data/stock_data"), run_config=configs["max"])
 memory = MemoryManager(prefer="sqlite")          # 无 ES 时用 SQLite FTS5

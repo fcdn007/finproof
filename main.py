@@ -1,15 +1,14 @@
 """命令行入口。
 
-真正的实现位于 ``src/cli.py``，这里只做 src-layout 的路径引导，
-保证在任意工作目录下执行 ``python main.py ...`` 都能找到 ``src`` 目录下的模块。
+真正的实现位于 ``src/finproof/cli.py``。安装方式（一次即可）::
+
+    pip install -e .
+
+之后在任意工作目录都能 `finproof ...` / `python main.py ...`；
+未安装时请先执行上面的命令，脚本不再做 sys.path 魔法。
 """
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-
-from cli import cli  # noqa: E402  （必须在 sys.path 调整之后导入）
+from finproof.cli import cli
 
 if __name__ == "__main__":
     cli()

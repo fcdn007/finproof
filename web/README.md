@@ -1,4 +1,4 @@
-# RAG-cy Web（Next.js 15 + Tailwind）
+# finproof Web（Next.js 15 + Tailwind）
 
 ```bash
 npm install --cache ../.npm-cache     # 沙箱里 ~/.npm 只读，cache 指到仓库内

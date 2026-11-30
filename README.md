@@ -1,6 +1,6 @@
-# RAG-cy · 企业级财报智能问答系统
+# finproof · 企业级财报智能问答系统
 
-> 仓库：<https://github.com/fcdn007/RAG-cy>　克隆：`git clone https://github.com/fcdn007/RAG-cy.git`
+> 仓库：<https://github.com/fcdn007/finproof>　克隆：`git clone https://github.com/fcdn007/finproof.git`
 
 面向 A 股／港股财报与券商研报的检索增强问答系统：把本地 PDF 解析成 Markdown，按公司建混合索引
 （BM25 + 向量，RRF 融合），用 LLM 重排后交给「分题型」的 Prompt 生成带页码引用的答案；
@@ -29,30 +29,33 @@ pdf_reports/*.pdf
 ## 目录结构
 
 ```
-RAG-cy/
-├── main.py                     # CLI 入口（薄壳，仅做 src-layout 路径引导）
+finproof/
+├── main.py                     # CLI 入口（薄壳：from finproof.cli import cli）
 ├── app_streamlit.py            # [deprecated] Streamlit 界面（过渡期对照）
 ├── backend/                    # FastAPI 后端（SSE 流式 + 知识库/评估接口）
 ├── web/                        # Next.js 15 前端（对话页 / 知识库页）
 ├── docker/                     # Dockerfile（api / web）+ nginx SSE 反代配置
 ├── docker-compose.yml          # api + web + nginx 一键起
-├── pyproject.toml              # 打包元数据（pip install -e . 后可用 rag-cy 命令）
+├── pyproject.toml              # 打包元数据（pip install -e . 后可用 finproof 命令）
 ├── requirements.txt            # 运行依赖
 ├── .env.example                # 环境变量模板
 ├── src/
-│   ├── cli.py                  # 16 个顶层命令 + kb-version / eval / memory / skill 子命令
-│   ├── pipeline.py             # 流水线编排、RunConfig、数据库检测、增量状态
-│   ├── parsing/                # mineru_parser / docling_parser / parsed_merger
-│   ├── chunking/               # splitter（页标记→分块）、doc2query（问题扩写）
-│   ├── indexing/               # ingestion（向量库/BM25/公司文档）、tokenization
-│   ├── retrieval/              # hybrid（双路召回 + RRF + 父页面）、reranking
-│   ├── llm/                    # client / prompts / api / parallel
-│   ├── qa/                     # processor（问答编排、题型分发、引用校验）
-│   ├── knowledge/              # health / distillation / versioning
-│   ├── memory/                 # short_term / long_term / manager / skill
-│   ├── evaluation/             # metrics / dataset / runner / tracing
-│   ├── agent/                  # tools（7 个工具）/ planner（反应式）/ graph（三层混合）
-│   └── tables/                 # serializer（Docling 表格 LLM 序列化）
+│   └── finproof/               # 唯一的 Python 包（src-layout，无 sys.path 魔法）
+│       ├── __init__.py         # 包版本与分层说明
+│       ├── dummy_report.pdf    # 冒烟用样本（2 页）
+│       ├── cli.py                  # 16 个顶层命令 + kb-version / eval / memory / skill 子命令
+│       ├── pipeline.py             # 流水线编排、RunConfig、数据库检测、增量状态
+│       ├── parsing/                # mineru_parser / docling_parser / parsed_merger
+│       ├── chunking/               # splitter（页标记→分块）、doc2query（问题扩写）
+│       ├── indexing/               # ingestion（向量库/BM25/公司文档）、tokenization
+│       ├── retrieval/              # hybrid（双路召回 + RRF + 父页面）、reranking
+│       ├── llm/                    # client / prompts / api / parallel
+│       ├── qa/                     # processor（问答编排、题型分发、引用校验）
+│       ├── knowledge/              # health / distillation / versioning
+│       ├── memory/                 # short_term / long_term / manager / skill
+│       ├── evaluation/             # metrics / dataset / runner / tracing
+│       ├── agent/                  # tools（7 个工具）/ planner（反应式）/ graph（三层混合）
+│       └── tables/                 # serializer（Docling 表格 LLM 序列化）
 ├── docs/
 │   ├── pipeline_analysis_report.md   # 全流水线分析报告（含历史 review 问题清单）
 │   ├── src/                          # 逐模块文档（32 份 + 索引，目录结构与 src/ 一致）
