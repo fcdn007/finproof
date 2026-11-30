@@ -209,3 +209,8 @@ web/.next/
 web/out/
 web/next-env.d.ts
 .npm-cache/
+
+# 本地验证产物（浏览器截图 / npm 缓存 / Playwright 浏览器）
+.shots/
+.npm-cache/
+.pw-browsers/

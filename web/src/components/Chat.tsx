@@ -49,6 +49,14 @@ export function Chat() {
     if (nearBottom) bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [turns]);
 
+  /** 合并轨迹：按 node+label 去重，保留流式期间已收到的节点（done 里通常只带一部分）。 */
+  const mergeTrace = (current: TraceItem[], incoming?: TraceItem[]) => {
+    if (!incoming?.length) return current;
+    const key = (x: TraceItem) => `${x.node || ""}|${x.label || ""}`;
+    const seen = new Set(current.map(key));
+    return [...current, ...incoming.filter((x) => !seen.has(key(x)))];
+  };
+
   const patch = (id: string, fn: (t: AssistantTurn) => AssistantTurn) =>
     setTurns((prev) => prev.map((t) => (t.id === id ? fn(t) : t)));
 
@@ -91,7 +99,7 @@ export function Chat() {
               ...t,
               streaming: false,
               answer: d.final_answer || t.answer,
-              trace: d.trace?.length ? d.trace : t.trace,
+              trace: mergeTrace(t.trace, d.trace),
               memory: d.memory ?? t.memory,
               processingMode: d.processing_mode,
               queryType: d.query_type,
@@ -123,7 +131,7 @@ export function Chat() {
               R
             </div>
             <div className="leading-none">
-              <div className="text-[14px] font-semibold tracking-tight text-white">RAG-cy</div>
+              <div className="text-[14px] font-semibold tracking-[0.01em] text-white">RAG-cy</div>
               <div className="mt-1 text-[10.5px] text-slate-500">财报智能问答</div>
             </div>
           </div>
@@ -211,7 +219,14 @@ export function Chat() {
         <main className="flex min-w-0 flex-1 flex-col">
           <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
             <div className="mx-auto max-w-3xl">
-              {turns.length === 0 && <EmptyState onPick={(q) => setInput(q)} />}
+              {turns.length === 0 && (
+                <EmptyState
+                  onPick={(q) => {
+                    setInput(q);
+                    void send(q);
+                  }}
+                />
+              )}
 
               <div className="space-y-7">
                 {turns.map((t) => (

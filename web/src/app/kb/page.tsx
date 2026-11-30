@@ -53,7 +53,7 @@ export default function KnowledgeBasePage() {
         <div className="mx-auto flex h-14 max-w-6xl items-center gap-4 px-4 sm:px-6">
           <div className="flex items-center gap-2.5">
             <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-teal-300 to-sky-400 text-[13px] font-bold text-[#04121a]">R</div>
-            <div className="text-[14px] font-semibold tracking-tight text-white">知识库</div>
+            <div className="text-[14px] font-semibold tracking-[0.01em] text-white">知识库</div>
           </div>
           <div className="mx-1 h-5 w-px bg-white/10" />
           <Rail />
@@ -182,7 +182,7 @@ function Stat({ label, value, sub }: { label: string; value: string | number; su
   return (
     <div className="surface rounded-2xl px-4 py-3.5">
       <div className="text-[10.5px] uppercase tracking-wider text-slate-600">{label}</div>
-      <div className="mt-1 text-[26px] font-semibold leading-none tracking-tight accent-text">{value}</div>
+      <div className="mt-1 text-[26px] font-semibold leading-none tracking-[0.01em] accent-text">{value}</div>
       {sub && <div className="mt-1.5 text-[11px] text-slate-600">{sub}</div>}
     </div>
   );

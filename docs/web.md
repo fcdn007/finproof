@@ -112,3 +112,10 @@ cd web && npm install --cache "$PWD/../.npm-cache" && npm run dev   # http://loc
 - **手动**：用户指定 `reactive` / `deliberative` / `rag` 之一，此时 `mode` 直接传给后端，**协调层跳过判定**（`assess` 秒过），适合需要确定耗时或固定行为的场景。
 
 两种情况下，`meta` 事件都会回传后端实际使用的 `processing_mode`，前端在回答下方展示。
+
+
+## 排版约定（中文）
+
+- 全局 `letter-spacing: 0.012em`，Markdown 正文 `.prose-fin` 为 `0.018em` + `line-height: 1.88`——中文密排容易发闷，加千分之十几的字距即可，拉丁字符几乎无感。
+- 标题不再用负字距（`tracking-tight` 已改为 `tracking-[0.01em]`），中文标题负字距会显得挤。
+- 生产部署建议 `npm run build && npm run start`（`next start`），dev 模式在被 `next build` 覆盖 `.next` 后会丢静态资源（CSS 404、页面裸奔）。

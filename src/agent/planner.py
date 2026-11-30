@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from typing import Any, Callable, Dict, List, Optional
 
@@ -20,7 +21,7 @@ DEFAULT_AGENT_MODEL = os.getenv("DASHSCOPE_CHAT_MODEL") or "qwen-plus"
 SYSTEM_PROMPT = """你是「财报投研助手」智能体，服务对象是二级市场研究员。
 
 工作方式：
-0. **取证优先**：只要问题涉及具体数值、年份、口径、公司事实，就必须先调用 `search_reports`（或 `answer_question`）拿原文，再作答。历史记忆只能帮你理解指代（如「那毛利率呢」指的是上一轮的公司/指标），**绝不能当成事实依据**。
+0. **取证优先**：只要问题涉及具体数值、年份、口径、公司事实，就必须先调用 `search_reports`（或 `answer_question`）拿原文，再作答。**即使记忆块里已经出现过相同数字，也必须重新调用工具核对**——记忆块不构成证据，跳过工具直接用记忆作答属于严重错误。历史记忆只能帮你理解指代（如「那毛利率呢」指的是上一轮的公司/指标）。
 1. 先判断问题类型。问「库里有什么」→ 用 list_knowledge_base；问具体财务数据/口径/原文 → 先 search_reports 定位证据，必要时再 answer_question 产出结论；问多家公司对比 → compare_companies；问「我之前问过什么」→ recall_memory。
 2. 调用工具时不要臆造参数；不确定公司名就先 list_knowledge_base。
 3. 拿到工具结果后，如果信息足够就直接作答，不要为了流程完整而重复调用同一工具（同一 query 最多检索一次）。
@@ -30,6 +31,19 @@ SYSTEM_PROMPT = """你是「财报投研助手」智能体，服务对象是二�
    `search_reports` 返回的片段不足以支撑结论（例如只有单季数据、没有全年口径）时，改用 `answer_question` 再问一遍——它会走完整 RAG 流水线（重排 + 分题型提示词 + 页码校验），通常能补上 search 漏掉的页面。
 6. **严禁用你自己的训练记忆代替知识库内容**：本知识库包含 9 份中芯国际报告（含 2024 年年报、2025 年一季报点评）。禁止声称「某年数据尚未发布」「最新只到 2023 年」这类与知识库冲突的话；只要工具没给出原文，就不要写具体数字。
 7. 最多 6 步；用中文简洁作答。"""
+
+
+#: 需要先取证的问题特征：具体数值、指标、期间、比较。命中这些词时第一轮强制调用工具，
+#: 避免模型直接拿「记忆块里出现过的数字」当答案（记忆不构成证据）。
+_EVIDENCE_HINT = re.compile(
+    r"\d|多少|几[个次]?|率|收入|营收|利润|毛利|净利|资产|负债|现金|产能|利用率|研发|资本开支|"
+    r"同比|环比|增长|下降|对比|比较|口径|什么时候|哪一年|第几"
+)
+
+
+def needs_evidence(question: str) -> bool:
+    """问题是否需要检索取证。用于决定第一轮是否强制 tool_choice=required。"""
+    return bool(_EVIDENCE_HINT.search(question or ""))
 
 
 class FinancialAgent:
@@ -131,12 +145,13 @@ class FinancialAgent:
         started = time.time()
         final_text = ""
 
+        force_tools = needs_evidence(question)
         for step in range(1, self.max_steps + 1):
             stream = self.client.chat.completions.create(
                 model=self.model,
                 messages=messages,
                 tools=tools,
-                tool_choice="auto",
+                tool_choice="required" if (step == 1 and force_tools) else "auto",
                 temperature=self.temperature,
                 stream=True,
             )
@@ -279,12 +294,13 @@ class FinancialAgent:
         started = time.time()
         final_text = ""
 
+        force_tools = needs_evidence(question)
         for step in range(1, self.max_steps + 1):
             resp = self.client.chat.completions.create(
                 model=self.model,
                 messages=messages,
                 tools=tools,
-                tool_choice="auto",
+                tool_choice="required" if (step == 1 and force_tools) else "auto",
                 temperature=self.temperature,
             )
             msg = resp.choices[0].message

@@ -31,6 +31,8 @@ body {
   color: var(--text);
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   -webkit-font-smoothing: antialiased;
+  /* 中文正文统一加一点点字距，避免密排发闷（拉丁字符几乎无感） */
+  letter-spacing: 0.012em;
 }
 
 ::selection { background: rgba(94, 234, 212, 0.25); }
@@ -115,14 +117,14 @@ body {
 .dot-pulse { animation: pulseDot 1.4s ease-in-out infinite; }
 
 /* ---------- Markdown 排版 ---------- */
-.prose-fin { line-height: 1.8; font-size: 15.5px; letter-spacing: 0.002em; }
+.prose-fin { line-height: 1.88; font-size: 15.5px; letter-spacing: 0.018em; }
 .prose-fin > *:first-child { margin-top: 0 !important; }
 .prose-fin > *:last-child { margin-bottom: 0 !important; }
 
 .prose-fin h1,
 .prose-fin h2,
 .prose-fin h3,
-.prose-fin h4 { font-weight: 650; letter-spacing: -0.01em; color: #f2f7fc; scroll-margin-top: 80px; }
+.prose-fin h4 { font-weight: 650; letter-spacing: 0.008em; color: #f2f7fc; scroll-margin-top: 80px; }
 .prose-fin h1 { font-size: 1.32rem; margin: 1.3em 0 0.55em; }
 .prose-fin h2 {
   font-size: 1.14rem;
@@ -131,7 +133,7 @@ body {
   border-bottom: 1px solid var(--line-soft);
 }
 .prose-fin h3 { font-size: 1.02rem; margin: 1.15em 0 0.45em; color: #dfe9f3; }
-.prose-fin p { margin: 0.62em 0; color: #d9e2ec; }
+.prose-fin p { margin: 0.72em 0; color: #d9e2ec; }
 .prose-fin strong { color: #f5f9fd; font-weight: 620; }
 .prose-fin em { color: #c9d6e4; }
 

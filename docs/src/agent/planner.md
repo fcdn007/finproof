@@ -1,8 +1,8 @@
 # planner.py 分析报告
 
 > 面向：要调 Agent 的步数 / 模型 / 温度、改系统提示词，或排查「模型不查库直接答」「工具明明报错却给了答案」「多轮追问答非所问」「方法清单没被用上」的开发者。
-> 覆盖：`src/agent/planner.py`（208 行）
-> 最后更新：2026-11-30（`_system_messages` 新增「已有方法清单」注入）
+> 覆盖：`src/agent/planner.py`（232 行）
+> 最后更新：2026-12-01（新增 `needs_evidence()` 与首轮 `tool_choice=required` 强制取证）
 
 ## 0. 一句话定位
 
@@ -202,6 +202,12 @@ record_memory=True 时 record_turn(...) → {final_answer, steps, model, elapsed
 `run` 内部的调用点：`_system_messages`（`:111`）、`client`（`:119`）、`tool_map[...]`（`:163`）、`on_step`（`:172–173`）、`memory.record_turn`（`:204`）、`memory.stats`（`:205`）。
 
 ## 6. 注意事项 / 坑
+
+**6.0 首轮强制取证（`needs_evidence()` / `tool_choice="required"`）**
+
+问题里出现数值、指标词、期间词（`_EVIDENCE_HINT` 正则，第 31–41 行）时，`run()` 与 `run_stream()` 的第一轮把 `tool_choice` 从 `"auto"` 改成 `"required"`，第二轮起恢复 `"auto"`。
+
+为什么需要它：实测过「同一会话里问过一次『2024 年营业收入』，第二轮再问时模型直接引用记忆块里的 577.96 亿、0 次工具调用」——提示词里的「记忆不构成证据」压不住，只有协议层强制才稳定生效。副作用是纯寒暄类问题（不含指标词）仍可直答，不会每次都白烧一次检索。
 
 **已修（保留教训，改代码时别回退）**
 

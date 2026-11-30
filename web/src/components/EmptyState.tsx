@@ -14,7 +14,7 @@ export function EmptyState({ onPick }: { onPick: (q: string) => void }) {
       <div className="mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-300/20 to-sky-400/20 ring-1 ring-white/10">
         <SparkIcon size={26} className="text-teal-200" />
       </div>
-      <h1 className="text-[26px] font-semibold tracking-tight text-white">
+      <h1 className="text-[26px] font-semibold tracking-[0.01em] text-white">
         问一份财报，得到有出处的答案
       </h1>
       <p className="mt-2 max-w-md text-[13.5px] leading-relaxed text-slate-500">
