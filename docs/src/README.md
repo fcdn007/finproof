@@ -1,8 +1,8 @@
 # `src/` 模块文档索引
 
 > 面向：第一次接触本仓库、或要改动 `src/` 下某个模块的开发者。
-> 覆盖：`src/` 下全部 30 个功能模块（另有 12 个 `__init__.py`），共 42 个 Python 文件 / 10452 行，每个模块一份独立分析文档（31 份，含 `__init__.md`）+ 1 份索引（本文件），共 32 份。
-> 最后更新：2026-11-30（记忆升级为「带原文编号的摘要」：摘要只当索引、`msg-NNN` 可回溯归档原文，新增 `memory show/msg` 命令；此前已新增 `agent/graph.py` 三层混合智能体、取消 `src/ragcy/` 中间层、新增 `memory/` 与 `evaluation/`）
+> 覆盖：`src/` 下全部 31 个功能模块（另有 12 个 `__init__.py`），共 43 个 Python 文件 / 10872 行，每个模块一份独立分析文档（32 份，含 `__init__.md`）+ 1 份索引（本文件），共 33 份。
+> 最后更新：2026-11-30（新增 `memory/skill.py` 方法库：会话结束后把历史提炼成 `SKILL.md`（具体数值改写成占位符），agent 通过 `read_skill` 复用；此前记忆升级为带原文编号的摘要、新增三层混合智能体、取消 `src/ragcy/` 中间层）
 
 本目录是「一个脚本一个 md」的产物：每份文档只讲一个模块，骨架统一为
 **§0 一句话定位（含 ASCII 数据流图）→ §1 模块职责 → §2 关键类与函数详解 → §3 数据流 → §4 依赖与配置 → §5 调用关系 → §6 注意事项 / 坑 → §7 最小使用示例**。
@@ -13,7 +13,7 @@
 | 模块 | 行数 | 一句话定位 | 文档 |
 |---|---|---|---|
 | `src/__init__.py` | 0 | 包标记，使 `from xxx import yyy` 成立 | [__init__.md](__init__.md) |
-| `src/cli.py` | 506 | Click 命令层：14 个顶层命令 + `kb-version` 3 子命令 + `eval` 2 子命令 + `memory` 2 子命令，只做参数解析与配置覆写 | [cli.md](cli.md) |
+| `src/cli.py` | 578 | Click 命令层：16 个顶层命令 + `kb-version` 3 子命令 + `eval` 2 子命令 + `memory` 2 子命令 + `skill` 3 子命令，只做参数解析与配置覆写 | [cli.md](cli.md) |
 | `src/pipeline.py` | 688 | 总编排：`PipelineConfig` 路径派生 + 增量状态机 + 各阶段方法 | [pipeline.md](pipeline.md) |
 | `src/parsing/docling_parser.py` | 559 | 解析路径 A：Docling 本地解析 PDF → 结构化 JSON | [pdf_parsing.md](parsing/docling_parser.md) |
 | `src/parsing/mineru_parser.py` | 385 | 解析路径 B：MinerU 云端解析（本地 PDF 直传，无 OSS） | [pdf_mineru.md](parsing/mineru_parser.md) |
@@ -29,6 +29,7 @@
 | `src/memory/short_term.py` | 325 | 短期记忆：轮次窗口 + token 预算双约束；超限折叠成摘要，摘要带 `msg-NNN` 原文编号可回溯 | [short_term.md](memory/short_term.md) |
 | `src/memory/long_term.py` | 483 | 长期记忆：Elasticsearch / SQLite FTS5 双后端，ES 不可用自动降级 | [long_term.md](memory/long_term.md) |
 | `src/memory/manager.py` | 280 | 记忆编排：短期 + 长期 + 会话持久化，产出注入块与 token 账本 | [manager.md](memory/manager.md) |
+| `src/memory/skill.py` | 264 | 方法库：会话结束后提炼可复用的核对方法，写成 `SKILL.md`（占位符化 + 步骤 3–5 条 + 来源编号） | [skill.md](memory/skill.md) |
 | `src/evaluation/metrics.py` | 105 | 检索指标：Hit@k / MRR / NDCG / Recall，页码级对齐 | [metrics.md](evaluation/metrics.md) |
 | `src/evaluation/dataset.py` | 138 | 评估集构建：从 Doc2Query 问题分层抽样，gold 用 `(sha1, page)` | [dataset.md](evaluation/dataset.md) |
 | `src/evaluation/runner.py` | 196 | 评估执行器：6 种检索配置对比，产出 Markdown + JSON 报告 | [runner.md](evaluation/runner.md) |
@@ -58,11 +59,11 @@
 ⑦ 检索             retrieval/hybrid.py  →  retrieval/reranking.py
 ⑧ 问答             qa/processor.py  ←→  llm/prompts.py（底层调用经 llm/client.py）
 ⑨ 运维 / 增强（可选）knowledge/health.py ／ knowledge/distillation.py ／ knowledge/versioning.py（切片版本 A/B）
-⑨' 多轮对话       memory/short_term.py → memory/long_term.py → memory/manager.py → qa/processor.py 的 answer_conversation
+⑨' 多轮对话       memory/short_term.py → memory/long_term.py → memory/manager.py → qa/processor.py 的 answer_conversation →（会话结束）memory/skill.py 提炼方法
 ⑨'' 效果评估      evaluation/dataset.py → evaluation/runner.py → evaluation/metrics.py（可选 evaluation/tracing.py 上报 LangSmith）
 ⑪ Agent 模式      agent/tools.py（工具集）→ agent/planner.py（反应式循环）→ agent/graph.py（三层编排）← pipeline.ask_agent(mode=) ← app_streamlit.py / cli.py 的 agent --mode 命令
 ⑩ 底层网络         llm/api.py  ／  llm/parallel.py
-⑪ 全部串起来       pipeline.py（路径派生 + 增量状态机）→ cli.py 的 13 个顶层命令 + kb-version 3 个子命令 + eval 2 个子命令
+⑪ 全部串起来       pipeline.py（路径派生 + 增量状态机）→ cli.py 的 16 个顶层命令 + kb-version / eval / memory / skill 各子命令
 ```
 
 只想改一处时，先读 `pipeline.py` 找到该阶段入口（`run` / `process_parsed_reports` / `process_questions`），再读对应模块文档的 §2 与 §6。

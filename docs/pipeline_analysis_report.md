@@ -2,7 +2,7 @@
 
 > 面向：需要快速理解本项目「PDF 年报 → RAG 问答」流水线、并能动手运行/修改的开发者。
 > 覆盖：`src/pipeline.py`（主调度器，**713 行**）及其调用的上下游模块、CLI、配置、数据流、密钥依赖，以及 review 发现的缺陷与当前修复状态（见 §6）。
-> 最后更新：2026-11-30，记忆升级为**带原文编号的摘要**（参考 `reference/Agent记忆怎样形成/05_summary_with_sources.py`：摘要只当索引、`msg-NNN` 可回溯归档原文，见 §6.28）；此前已完成三层混合智能体（§6.26 / §6.27）、目录重构、切片版本 A/B 对比、分级记忆与自动化评估。
+> 最后更新：2026-11-30，新增**方法库（Skill）**：会话结束后把历史提炼成可复用的 `SKILL.md`（具体数值改写为占位符，步骤 3–5 条），agent 通过 `read_skill` 复用，见 §6.29；记忆升级为**带原文编号的摘要**（参考 `reference/Agent记忆怎样形成/05_summary_with_sources.py`：摘要只当索引、`msg-NNN` 可回溯归档原文，见 §6.28）；此前已完成三层混合智能体（§6.26 / §6.27）、目录重构、切片版本 A/B 对比、分级记忆与自动化评估。
 
 ---
 
@@ -40,7 +40,7 @@ PDF 年报
 | `preprocess_configs` | 448–449 | 预处理预设 `ser_tab` / `no_ser_tab` |
 | `configs` | 481–483 | 问答预设 `base` / `pdr` / `max` |
 
-CLI 入口是根目录 `main.py`（薄壳，只做 src-layout 路径引导）→ `src/cli.py`（289 行），用 `click` 包装 13 个顶层命令 + `kb-version` 3 子命令 + `eval` 2 子命令（见 §5）。
+CLI 入口是根目录 `main.py`（薄壳，只做 src-layout 路径引导）→ `src/cli.py`（578 行），用 `click` 包装 16 个顶层命令 + `kb-version` / `eval` / `memory` / `skill` 子命令（见 §5）。
 
 ---
 
@@ -200,6 +200,7 @@ parse_pdf_reports → PDFParser(docling) → 01_parsed_reports/*.json
 | `eval build` | `evaluation.dataset.build_eval_set` | ✅ 新增。从 Doc2Query 问题分层抽样构建评估集（`--sample/--seed/--per-chunk/--company`），gold 为来源页 `(sha1, page)` |
 | `memory show/msg` | `MemoryManager.session` / `get_message` | ✅ 新增。`memory show <session> [--backend] [--full]` 打印摘要、摘要覆盖的原文编号与窗口内外消息；`memory msg <session> msg-002` 按编号回溯一条原文 |
 | `agent <question>` | `Pipeline.ask_agent` → `agent.HybridAgent`（LangGraph 三层编排） | ✅ 新增。`--mode auto|reactive|deliberative`：auto 由协调层判定走快路还是慢路；reactive 强制 1–3 次工具调用即答；deliberative 强制拆子任务 → 逐个取证 → 汇总研究报告。另有 `--session`、`--model`、`--max-steps`、`--memory-backend`，逐节点打印执行轨迹 |
+| `skill distill/list/show` | `memory.skill.distill_skill` / `list_skills` / `load_skill` | ✅ 新增。`skill distill <session> [--name] [--model] [--backend] [--force]` 把会话归档提炼成 `SKILL.md`；`skill list` 列出；`skill show <name>` 打印步骤与来源编号 |
 | `eval run` | `evaluation.runner.EvalRunner` | ✅ 新增。多配置对比 Hit@k / MRR / NDCG / Recall（`--config` 可重复、`--top-k`、`--with-rerank`、`--langsmith`），报告落 `data/stock_data/evaluation/reports/` |
 
 > 所有命令的数据根目录已从 `Path.cwd()` 改为 `here()/"data"/"stock_data"`（`src/cli.py:10` `_data_root()`），修复了从项目根目录运行时找不到 `subset.csv` 的问题。
@@ -491,6 +492,25 @@ assess（协调层：1 次 JSON 调用判定 query_type / processing_mode）
 - 8 轮真实对话（`max_turns=4`）：token 累计 **970 → 796，省 17.9%**（答案越短省得越少，长回答场景收益更明显）；摘要已把 12 条原文压成一句话且纠正后的 578.0 覆盖了旧的 577.96。
 - Agent 侧可回溯：`ToolBox.recall_memory(msg_id="msg-001")` 直接取回原话（`src/agent/tools.py:137`，session 由 `FinancialAgent.run` 注入）；不传 `msg_id` 时仍走长期记忆检索。
 
+### 6.29 ✅（本次新增）从历史提炼「方法」（Skill），让 agent 复用而不是每次重新摸索
+
+**动机**：6.28 之后历史能回溯了，但每轮问答的方法论仍从零开始——同一个口径陷阱（单季 22.6% vs 全年 18.0%）每遇到一次就要重新踩一遍。参考 `reference/Agent记忆怎样形成/06_distill_skill.py`：**会话结束后**复盘整段历史，把「这次是怎么查对的」沉淀成一份可复用的方法草稿。
+
+**提炼的三条硬规则**（`src/memory/skill.py`，264 行）：
+1. **具体值必须占位符化**——577.96、18.0%、第 9 页都改写成 `<指标名>` `<报告期>` `<口径：单季/全年>` `<币种>`，否则方法只能用于这一次；
+2. **每条规则要有着落**——依据来自哪类材料、冲突或缺失时怎么处理，都要写进步骤；
+3. **格式由程序拼**：模型只产出 `title` / `description` / `steps`，frontmatter、标题、编号、落盘全部由代码完成。
+
+**校验与落盘**（与参考实现一致）：`description` 必须在 1–120 字、`steps` 必须 3–5 条且非空，否则抛 `ValueError` **不写半成品**；`distill_skill` 还要求会话至少 2 条有效消息。输出到 `data/stock_data/skills/<slug>/SKILL.md`，frontmatter 带 `name/description/session/created/sources`（`sources` 就是 6.28 的 `msg-NNN`，方法可逐条回溯到原话）；写入走 `*.md.tmp` + `replace` 原子替换。目录已 gitignore。
+
+**复用链路**：`FinancialAgent._system_messages` 把 `render_skills_block()` 作为一条 system 消息注入（只给 name + title + description，避免占上下文），模型判断相符时调 `read_skill(name)` 取步骤再执行——`ToolBox` 的第 7 个工具。
+
+**实测**：
+- 从一段 8 条消息的会话提炼出「财报毛利率核对三步法」，步骤里自动出现 `<口径：单季/全年>` `<币种：美元/人民币>` 占位符，并写明「用另一份独立研报交叉验证；不一致就标待确认并说明差异来源」。
+- agent 端到端一次运行：`[步骤 1] read_skill({"name": "skill-demo-1130-2212"}) 0.0s` → `[步骤 2] search_reports(...) 0.29s` → `[步骤 3] answer_question(...) 81.51s`，即**先取方法再执行**，不是先检索再补理由。
+
+**已知局限**：方法库只在 system prompt 里列 name + description，条数多时会被 `render_skills_block(limit=8)` 截断，需要手动清理低价值 skill；`load_skill` 只认自家格式的 frontmatter，手写 YAML 的复杂结构（多行 description）可能解析失败。
+
 ## 7. 环境与密钥依赖（本机已排查）
 
 | 依赖 | 用途 | 状态 |
@@ -620,6 +640,7 @@ print(ans)
 | 切片版本 A/B 对比 | `src/knowledge/versioning.py`（`ChunkVersionManager.create` 98、`compare_statistics` 262、`compare_retrieval` 324、`write_report` 397）；CLI 在 `src/cli.py:202-289`；详见 `docs/src/versioning.md` |
 | 分级记忆（短期） | `src/memory/short_term.py`（`ShortTermMemory`、`_evict`、`_flush_pending` 126、`_fold`、`source_ids` 191、`get_message` 196、`_extractive_summary`）；摘要带 `msg-NNN` 原文编号，可回溯 `archive`；详见 `docs/src/memory/short_term.md` |
 | 分级记忆（长期） | `src/memory/long_term.py`（`ElasticsearchMemoryStore`、`SQLiteMemoryStore`、`build_memory_store`）；详见 `docs/src/memory/long_term.md` |
+| 方法库（Skill） | `src/memory/skill.py`（`distill_skill` 189、`load_skill` 114、`render_skills_block` 161、`Skill.to_markdown` 61）；CLI 在 `src/cli.py` 的 `skill` 组；agent 侧 `read_skill` 工具与 `_system_messages` 注入 |
 | 分级记忆（编排） | `src/memory/manager.py`（`MemoryManager.build_context`、`record_turn`、`stats`）；多轮入口 `src/qa/processor.py` 的 `answer_conversation`、`src/pipeline.py` 的 `answer_conversation`、`src/cli.py` 的 `chat` |
 | 自动化评估 | `src/evaluation/`（`metrics.hit_at_k`、`dataset.build_eval_set`、`runner.EvalRunner`、`tracing.push_eval_report`）；详见 `docs/src/evaluation/` |
 | Agent 模式 | `src/agent/tools.py`（`ToolBox`、6 个工具）、`src/agent/planner.py`（反应式 `FinancialAgent.run`）、`src/agent/graph.py`（**三层混合智能体** `HybridAgent`：协调层 `assess` / 反应式 / 深思熟虑 `plan→execute→synthesize`）；入口 `Pipeline.ask_agent(mode=)`、`agent --mode` 命令（`src/cli.py:396-447`）、`app_streamlit.py` 四档模式；详见 `docs/src/agent/` |

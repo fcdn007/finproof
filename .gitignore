@@ -192,3 +192,6 @@ reference/
 data/stock_data/memory/
 data/stock_data/evaluation/
 .docker-tmp/
+
+# 从历史会话提炼的 skill 草稿（本地生成）
+data/stock_data/skills/

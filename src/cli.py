@@ -289,6 +289,78 @@ def kb_version_compare(version_a, version_b, top_k, company, questions_path, ski
 
 
 # ---------------------------------------------------------------------------
+# 方法库（Skill：从历史会话提炼可复用的核对方法）
+# ---------------------------------------------------------------------------
+@cli.group('skill')
+def skill_group():
+    """从已结束的会话提炼可复用的核对方法（Skill 草稿）。"""
+
+
+@skill_group.command('distill')
+@click.argument('session_id')
+@click.option('--name', default=None, help='目录名；默认由标题生成 slug')
+@click.option('--model', default=None, help='提炼用的模型，默认取 DASHSCOPE_CHAT_MODEL / qwen-plus')
+@click.option('--backend', type=click.Choice(['auto', 'es', 'sqlite']), default="auto", show_default=True)
+@click.option('--force', is_flag=True, help='同名 skill 已存在时覆盖')
+def skill_distill(session_id, name, model, backend, force):
+    """把会话 SESSION_ID 的完整归档提炼成 SKILL.md。"""
+    from memory import MemoryManager
+    from memory.skill import distill_skill
+
+    manager = MemoryManager(prefer=backend)
+    try:
+        session = manager.session(session_id)
+        if not session.archive:
+            raise click.ClickException(f"会话 {session_id} 没有任何消息，无法提炼")
+        click.echo(f"读取归档 {len(session.archive)} 条消息（已折叠 {session.covered} 条）...")
+        try:
+            skill = distill_skill(
+                session_id, manager=manager, model=model, name=name, force=force
+            )
+        except (ValueError, FileExistsError) as exc:
+            raise click.ClickException(str(exc))
+        click.echo(click.style(f"\nSkill 已生成：{skill.name}", fg="green", bold=True))
+        click.echo(f"说明：{skill.description}")
+        for index, step in enumerate(skill.steps, 1):
+            click.echo(f"  {index}. {step}")
+        click.echo(f"\n文件：data/stock_data/skills/{skill.name}/SKILL.md")
+    finally:
+        manager.close()
+
+
+@skill_group.command('list')
+def skill_list():
+    """列出已沉淀的方法。"""
+    from memory.skill import list_skills
+
+    skills = list_skills()
+    if not skills:
+        click.echo("（还没有 skill：先用 skill distill <session> 提炼一个）")
+        return
+    for skill in skills:
+        label = f"{skill.name}（{skill.title}）" if skill.title else skill.name
+        click.echo(click.style(f"- {label}", bold=True) + f"：{skill.description}")
+        click.echo(f"    {len(skill.steps)} 步 · 来源会话 {skill.source_session or '（未记录）'}")
+
+
+@skill_group.command('show')
+@click.argument('name')
+def skill_show(name):
+    """打印一份方法的完整步骤。"""
+    from memory.skill import load_skill
+
+    try:
+        skill = load_skill(name)
+    except ValueError as exc:
+        raise click.ClickException(str(exc))
+    click.echo(click.style(f"{skill.name}", bold=True) + f"：{skill.description}")
+    for index, step in enumerate(skill.steps, 1):
+        click.echo(f"  {index}. {step}")
+    if skill.source_msg_ids:
+        click.echo(click.style("\n原文编号：", fg="cyan") + "、".join(skill.source_msg_ids))
+
+
+# ---------------------------------------------------------------------------
 # 记忆归档（摘要 + 原文编号回溯）
 # ---------------------------------------------------------------------------
 @cli.group('memory')

@@ -164,6 +164,23 @@ class ToolBox:
             }
         )
 
+    def read_skill(self, name: str) -> str:
+        """取出历史会话沉淀的核对方法（Skill），按步骤执行。"""
+        from memory.skill import load_skill
+
+        try:
+            skill = load_skill(name)
+        except ValueError as exc:
+            return _dump({"error": str(exc), "hint": "可用 list_skills 查看已有方法"})
+        return _dump(
+            {
+                "name": skill.name,
+                "description": skill.description,
+                "steps": skill.steps,
+                "source_session": skill.source_session,
+            }
+        )
+
     def knowledge_health(self, max_chunks: int = 20) -> str:
         from knowledge.health import KnowledgeBaseHealthChecker, load_chunks
 
@@ -264,6 +281,16 @@ class ToolBox:
                     },
                 },
                 func=wrap("recall_memory", self.recall_memory),
+            ),
+            ToolSpec(
+                name="read_skill",
+                description="读取历史会话沉淀的核对方法（Skill）的完整步骤。用户问题与某条方法描述相符时先用它取步骤。",
+                parameters={
+                    "type": "object",
+                    "properties": {"name": {"type": "string", "description": "方法名（见 system prompt 的方法清单）"}},
+                    "required": ["name"],
+                },
+                func=wrap("read_skill", self.read_skill),
             ),
             ToolSpec(
                 name="knowledge_health",

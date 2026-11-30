@@ -66,6 +66,14 @@ class FinancialAgent:
 
     def _system_messages(self, session_id: str, question: str) -> List[Dict[str, str]]:
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        try:
+            from memory.skill import render_skills_block
+
+            skills_block = render_skills_block()
+        except Exception:  # noqa: BLE001 - 方法库不可用不应阻断问答
+            skills_block = ""
+        if skills_block:
+            messages.append({"role": "system", "content": skills_block})
         if self.memory is None:
             return messages
         try:

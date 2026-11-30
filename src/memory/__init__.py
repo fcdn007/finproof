@@ -19,6 +19,13 @@ from memory.long_term import (
 )
 from memory.manager import MemoryManager
 from memory.short_term import ShortTermMemory, Turn, estimate_tokens
+from memory.skill import (
+    Skill,
+    distill_skill,
+    list_skills,
+    load_skill,
+    render_skills_block,
+)
 
 __all__ = [
     "MemoryManager",
@@ -30,4 +37,9 @@ __all__ = [
     "ShortTermMemory",
     "Turn",
     "estimate_tokens",
+    "Skill",
+    "distill_skill",
+    "list_skills",
+    "load_skill",
+    "render_skills_block",
 ]
