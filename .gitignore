@@ -199,3 +199,6 @@ data/stock_data/skills/
 # 问答产出（示例保留一份：answers_qwen_plus_06.json）
 data/stock_data/answers_*.json
 !data/stock_data/answers_qwen_plus_06.json
+
+# 临时目录（技能包克隆等）
+.tmp-*/

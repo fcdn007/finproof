@@ -19,7 +19,11 @@ def _maybe_trace(flag):
         return False
     enabled = init_tracing(force=bool(flag))
     if enabled:
-        click.echo(f"[trace] LangSmith 追踪已开启 → 项目 {os.getenv('LANGSMITH_PROJECT')}")
+        from observability import agent_address
+
+        addr = agent_address()
+        dest = f"agent 地址 {addr}" if addr else f"项目 {os.getenv('LANGSMITH_PROJECT')}"
+        click.echo(f"[trace] LangSmith 追踪已开启 → {dest}（endpoint {os.getenv('LANGSMITH_ENDPOINT')}）")
     return enabled
 
 

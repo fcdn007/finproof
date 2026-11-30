@@ -37,3 +37,5 @@ httpx==0.27.2
 # streamlit -> app_streamlit.py（Web UI）
 dashscope==1.27.7
 streamlit==1.65.0
+# 链路追踪（Tracing）。用 agent 地址投递（LANGSMITH_AGENT_ID/ENVIRONMENT）需要 >=0.16
+langsmith>=0.16.0

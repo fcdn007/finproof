@@ -670,3 +670,11 @@ print(ans)
 - agent 路径 `pipeline.ask_agent → agent.hybrid → LangGraph → assess/route → reactive_node → agent.react → tool.list_knowledge_base`，根 run 7.36s / 6768 tokens，LLM 两跳 5.00s(4926 tokens) + 1.86s(1842 tokens)。
 - QA 路径 `pipeline.answer_single_question → qa.answer_one → llm.api`，15.07s / 15899 tokens。
 - 关闭时所有装饰器退化为直接调用，只多一次 `os.getenv`。
+
+**投递目标二选一（互斥，2026-11-30 实测踩坑）**：
+- 投到项目：`LANGSMITH_PROJECT=ragcy-prod`；
+- 投到 agent 环境：`LANGSMITH_AGENT_ID=demo` + `LANGSMITH_AGENT_ENVIRONMENT=local` → `lrn:agents/demo/environments/local`。
+
+同时设置会被 SDK 拒绝且**静默不上报**（`A run is addressed by project ... or by address ..., not both`），
+`init_tracing()` 检测到地址时会主动清掉项目名。另外两个版本门槛：`langsmith>=0.16`（地址要 `AgentAddress` 对象，
+不再是字符串）、`langchain-core>=1.6.11`（否则 LangGraph 节点带默认项目名与服务端地址冲突，整棵树 400）。
