@@ -1,6 +1,12 @@
-import streamlit as st
+import sys
 from pathlib import Path
-from src.pipeline import Pipeline, max_config
+
+import streamlit as st
+
+# src-layout：把 src/ 加入搜索路径，保证 `streamlit run app_streamlit.py` 能找到 ragcy
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+
+from ragcy.pipeline import Pipeline, max_config
 
 # 你可以让 root_path 固定，也可以让用户输入
 root_path = Path("data/stock_data")

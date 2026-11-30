@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rag-cy"
+version = "0.1.0"
+description = "企业级财报智能问答系统：MinerU 解析 + 混合检索（BM25/向量 RRF）+ LLM 重排 + 分题型 Prompt"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+authors = [{ name = "fcnd007" }]
+keywords = ["rag", "financial-reports", "mineru", "bm25", "faiss", "qwen"]
+classifiers = [
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+# 运行依赖统一维护在 requirements.txt（含版本钉定说明），避免两处漂移：
+#   pip install -r requirements.txt
+dependencies = []
+
+[project.scripts]
+rag-cy = "ragcy.cli:cli"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["ragcy*"]
