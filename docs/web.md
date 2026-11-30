@@ -119,3 +119,9 @@ cd web && npm install --cache "$PWD/../.npm-cache" && npm run dev   # http://loc
 - 全局 `letter-spacing: 0.012em`，Markdown 正文 `.prose-fin` 为 `0.018em` + `line-height: 1.88`——中文密排容易发闷，加千分之十几的字距即可，拉丁字符几乎无感。
 - 标题不再用负字距（`tracking-tight` 已改为 `tracking-[0.01em]`），中文标题负字距会显得挤。
 - 生产部署建议 `npm run build && npm run start`（`next start`），dev 模式在被 `next build` 覆盖 `.next` 后会丢静态资源（CSS 404、页面裸奔）。
+
+## 长任务的进度反馈
+
+深思熟虑模式一轮可能跑 5–7 分钟。为了让用户知道没卡死：
+- 后端把每个子任务 ReAct 循环里的 `tool` 事件实时透出（带 `subtask` 序号），`done` 额外带 `findings`（各子任务结论）。
+- 前端轨迹面板头部在 `streaming` 期间显示「工具名 · Ns」并每秒自增；展开后可以看到 `plan` / `execute[i]` / 工具调用 / `synthesize` 的全过程，底部「子任务结论」可逐条展开原文。

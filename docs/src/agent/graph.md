@@ -241,6 +241,10 @@ question + session_id + mode
 
 ## 6. 注意事项 / 坑
 
+**6.0 长任务的「看起来卡住」：子任务工具事件透传 + 前端计时**
+
+深思熟虑模式下 `execute` 节点原先用 `self.reactive.run()` 同步跑子任务（每个 100–130 秒），期间只有「开始/完成」两条 trace，UI 看上去是死的。现在 `execute` 改用 `self.reactive.run_stream(...)` 并**转发它的 `tool` 事件**（`subtask` 字段标记归属），子答案正文仍不转发（避免污染最终报告）；`done` 载荷新增 `findings: [{goal, answer}]`，前端轨迹面板可逐条展开子任务结论。前端 `Trace.tsx` 在 `running` 时以 1 秒粒度自增计时，并显示当前正在跑的工具名。
+
 1. **节点返回的 `trace` 必须追加到 `state["trace"]` 上，不能只返回本节点的新条目**（实现时真实踩到的 bug）。LangGraph 的 updates 模式会用节点返回的键值**替换**同名 state 字段，因此 `reactive_node`（`:148–149`）、`plan`（`:161–167`）、`synthesize`（`:227–228`）都写成 `list(state.get("trace") or []) + [新条目]`，`execute` 则先在 `:173` 取本地副本、循环内 `append`（`:196`）、最后整体返回（`:197`）。若写成 `"trace": [新条目]`，后续节点的轨迹会把协调层的判定记录整段覆盖，前端只剩最后一条。自检方法：跑一次 deliberative，`len(result["trace"])` 应为 `3 + 子任务数`（实测 3 个子任务时为 6 条）。
 2. **`graph.stream` 默认是 updates 模式，必须 `final.update(update)` 才能累积**（`:266–272`）。每一块形如 `{节点名: 该节点的返回}`，`update` 只含本节点改过的键；`:270` 的 `if update:` 过滤空返回，`:271` 才真正 `final.update(update)`，避免 `None` 把已有字段冲掉。若改成 `final = update` 或只保留最后一块，`final_answer` / `subtasks` / `memory` 都会缺字段，且不会报错。
 3. **深思熟虑的每个子任务都是一次完整 ReAct 循环，单子任务可能 100 秒以上**（`:178–182`）。实测三个子任务分别 `134.22 s` / `121.8 s` / `116.18 s`，合计约 `372 s`；整轮（含 `plan` 4.78 s 与 `synthesize` 18.16 s）`397.18 s`、9 次工具调用。慢的主因是子任务里的 `answer_question` 会走完整 RAG（含 LLM 重排），单次 80–95 秒。Streamlit 用 `st.status` 逐条刷 trace（`app_streamlit.py:148–164`）所以有过程反馈，CLI 只在全部结束后打印，等待期完全静默；对外暴露时要配超时或进度提示。

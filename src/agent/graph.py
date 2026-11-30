@@ -335,9 +335,16 @@ class HybridAgent:
             t_sub = _time.time()
             yield ("trace", {"node": f"execute[{index}]", "label": f"开始：{goal}"})
             try:
-                answer = self.reactive.run(
+                # 走子 Agent 的流式版本：把它的工具调用实时透出去，用户能看到
+                # 「检索 → 计算 → 复核」的推进；子答案的正文不转发（避免污染最终报告）。
+                answer: Dict[str, Any] = {}
+                for event, payload in self.reactive.run_stream(
                     goal, session_id=session_id, record_memory=False
-                )
+                ):
+                    if event == "tool":
+                        yield ("tool", {**payload, "subtask": index})
+                    elif event == "done":
+                        answer = payload
                 results.append(
                     {
                         "goal": goal,
@@ -408,6 +415,9 @@ class HybridAgent:
                 "processing_mode": "deliberative",
                 "query_type": state.get("query_type"),
                 "subtasks": [t["goal"] for t in subtasks],
+                "findings": [
+                    {"goal": r["goal"], "answer": r.get("answer", "")} for r in results
+                ],
                 "elapsed": round(_time.time() - started, 2),
                 "model": self.model,
             },

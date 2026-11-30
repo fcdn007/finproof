@@ -101,6 +101,7 @@ export function Chat() {
               answer: d.final_answer || t.answer,
               trace: mergeTrace(t.trace, d.trace),
               memory: d.memory ?? t.memory,
+              findings: d.findings ?? t.findings,
               processingMode: d.processing_mode,
               queryType: d.query_type,
               elapsed: d.elapsed,
@@ -260,7 +261,14 @@ export function Chat() {
                           </div>
                         )}
 
-                        {!t.error && <TracePanel trace={t.trace} tools={t.tools} />}
+                        {!t.error && (
+                          <TracePanel
+                            trace={t.trace}
+                            tools={t.tools}
+                            running={t.streaming}
+                            findings={t.findings}
+                          />
+                        )}
 
                         {(t.processingMode || t.elapsed !== undefined || t.memory) && (
                           <div className="mt-2 flex flex-wrap items-center gap-2 text-[10.5px] text-slate-600">
