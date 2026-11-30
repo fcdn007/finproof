@@ -1,8 +1,8 @@
 # pipeline.py 分析报告 · 快速上手指南
 
 > 面向：需要快速理解本项目「PDF 年报 → RAG 问答」流水线、并能动手运行/修改的开发者。
-> 覆盖：`src/pipeline.py`（主调度器，**507 行**）及其调用的上下游模块、CLI、配置、数据流、密钥依赖，以及 review 发现的缺陷与当前修复状态（见 §6）。
-> 最后更新：跑通全流程（parse → process → questions）并修复 3 个测试中新发现的 bug 之后。
+> 覆盖：`src/pipeline.py`（主调度器，**667 行**）及其调用的上下游模块、CLI、配置、数据流、密钥依赖，以及 review 发现的缺陷与当前修复状态（见 §6）。
+> 最后更新：2026-11-30，新增「切片版本 A/B 对比」（`src/versioning.py`）并补齐 §5 / §6.22 / §9。
 
 ---
 
@@ -17,7 +17,7 @@
 PDF 年报
   └─① 解析成文本 ──┬─ 路径A Docling 本地解析 → debug_data/01_parsed_reports/*.json
                    │      └─ export_parsed_reports_to_markdown() → 03_reports_markdown/*.md ✅
-                   └─ 路径B MinerU OSS 解析   → debug_data/03_reports_markdown/*.md
+                   └─ 路径B MinerU 云端解析（本地 PDF 直传）→ debug_data/03_reports_markdown/*.md
   └─② 文本分块     → databases/chunked_reports/*.json（按报告，metainfo 带 sha1/company_name）
   └─③ 建库（按公司合并）→ vector_dbs/{公司}.faiss + company_documents/{公司}.json + bm25_dbs/{公司}.pkl
   └─④ 检索 + LLM   → answers*.json（向量 + BM25 混合 RRF + LLM 重排，引用带来源 sha1）
@@ -36,11 +36,11 @@ PDF 年报
 |---|---|---|
 | `PipelineConfig` | 23–51 | 派生所有目录路径 |
 | `RunConfig`（`@dataclass`） | 52–68 | 运行参数（检索/重排/模型/并发等） |
-| `Pipeline` | 70–446 | 调度器，暴露各阶段方法 |
+| `Pipeline` | 71–581 | 调度器，暴露各阶段方法 |
 | `preprocess_configs` | 448–449 | 预处理预设 `ser_tab` / `no_ser_tab` |
 | `configs` | 481–483 | 问答预设 `base` / `pdr` / `max` |
 
-CLI 入口是 `main.py`（73 行），用 `click` 包装 5 个命令（见 §5）。
+CLI 入口是 `main.py`（201 行），用 `click` 包装 9 个命令（见 §5）。
 
 ---
 
@@ -81,15 +81,15 @@ CLI 入口是 `main.py`（73 行），用 `click` 包装 5 个命令（见 §5�
 | `llm_reranking` | `False` | 是否 LLM 重排 |
 | `llm_reranking_sample_size` | `30` | 重排前的候选数 |
 | `top_n_retrieval` | `10` | 最终取回条数 |
-| `parallel_requests` | `1` | 并发请求数（qwen-turbo 限流，勿调太高） |
+| `parallel_requests` | `1` | 并发请求数（DashScope 限流，勿调太高） |
 | `pipeline_details` | `""` | 写进提交文件的说明文字 |
 | `submission_file` | `True` | 是否产出提交格式答案 |
 | `full_context` | `False` | 整份报告全量塞进上下文 |
 | `api_provider` | `"dashscope"` | `openai`/`ibm`/`gemini`/`dashscope` |
-| `answering_model` | `"qwen-turbo"` | 回答模型 |
+| `answering_model` | `"qwen-plus"` | 回答模型（原为 qwen-turbo，见 6.13） |
 | `config_suffix` | `""` | 拼进答案文件名 |
 
-### 2.3 `Pipeline`（调度器，70–446）
+### 2.3 `Pipeline`（调度器，71–581）
 
 方法一览：
 
@@ -97,17 +97,19 @@ CLI 入口是 `main.py`（73 行），用 `click` 包装 5 个命令（见 §5�
 |---|---|---|---|---|
 | `__init__` | 71 | 建路径 + `subset.json→csv` 自动转换 | — | — |
 | `download_docling_models`（static） | 108 | 预热 Docling 模型（跑一次 dummy PDF） | `src/dummy_report.pdf` | HF 缓存 |
-| `parse_pdf_reports_parallel` | 114 | Docling 解析 PDF（多进程） | `pdf_reports/*.pdf` | `01_parsed_reports/*.json` |
-| `export_reports_to_markdown` | 137 | **MinerU OSS 解析**（路径 B） | OSS 上的 PDF 名 | `03_reports_markdown/*.md` |
-| `chunk_reports` | 155 | markdown 分块 | `03_reports_markdown/*.md` | `chunked_reports/*.json` |
-| `create_vector_dbs` | 170 | 按公司合并分块 → 嵌入 + faiss | `chunked_reports/*.json` | `vector_dbs/{公司}.faiss` + `company_documents/{公司}.json` |
-| `create_bm25_db` | 180 | 按公司合并分块 → BM25 建库 | `chunked_reports/*.json` | `bm25_dbs/{公司}.pkl` |
-| `serialize_tables` | 189 | 表格 LLM 序列化（写回 `tables[].serialized`） | `01_parsed_reports/*.json` | 原地写回 |
-| `parse_pdf_reports` | 271 | Docling 解析入口（parallel/sequential，含增量跳过） | — | — |
-| `export_parsed_reports_to_markdown` | 299 | **路径 A 的桥**：`01_parsed_reports` → `03_reports_markdown` | `01_parsed_reports/*.json` | `03_reports_markdown/*.md` |
-| `process_parsed_reports` | 315 | = 桥 + 分块 + 建向量库（+ BM25），含增量跳过 | — | — |
-| `process_questions` | 381 | 批量问答（含 BM25 自动构建兜底） | `questions.json` | `answers*.json` |
-| `answer_single_question` | 415 | 单条即时问答（含计时日志） | 一个问题 | dict |
+| `parse_pdf_reports_parallel` | 115 | Docling 解析 PDF（多进程，`--parser docling` 时使用） | `pdf_reports/*.pdf` | `01_parsed_reports/*.json` |
+| `export_reports_to_markdown` | 138 | **MinerU 云端解析单份 PDF（本地上传）** | `pdf_reports/` 下的 PDF 名或任意本地 PDF 路径 | `03_reports_markdown/*.md` |
+| `chunk_reports` | 166 | markdown 分块 | `03_reports_markdown/*.md` | `chunked_reports/*.json` |
+| `create_vector_dbs` | 181 | 按公司合并分块 → 嵌入 + faiss | `chunked_reports/*.json` | `vector_dbs/{公司}.faiss` + `company_documents/{公司}.json` |
+| `create_bm25_db` | 191 | 按公司合并分块 → BM25 建库 | `chunked_reports/*.json` | `bm25_dbs/{公司}.pkl` |
+| `serialize_tables` | 200 | 表格 LLM 序列化（写回 `tables[].serialized`，仅 Docling 产物有 tables） | `01_parsed_reports/*.json` | 原地写回 |
+| `parse_pdf_reports` | 282 | **解析入口**：按 `run_config.pdf_parser` 分发到 MinerU（默认）或 Docling | — | — |
+| `parse_pdf_reports_mineru` | 319 | **MinerU 解析全部 PDF**（凭证预检 + 断点续跑，只补缺失的 md） | `pdf_reports/*.pdf` | `03_reports_markdown/*.md` |
+| `export_parsed_reports_to_markdown` | 361 | **Docling 路径的桥**：`01_parsed_reports` → `03_reports_markdown`（MinerU 模式下自动跳过） | `01_parsed_reports/*.json` | `03_reports_markdown/*.md` |
+| `process_parsed_reports` | 381 | = 桥（MinerU 下为 no-op）+ 分块 + 建向量库（+ BM25），含增量跳过 | — | — |
+| `_bm25_is_stale` | 447 | 判断 BM25 库是否早于最新分块（或不存在） | — | bool |
+| `process_questions` | 468 | 批量问答（BM25 缺失**或过期**时自动重建） | `questions.json` | `answers*.json` |
+| `answer_single_question` | 506 | 单条即时问答（含计时日志） | 一个问题 | dict |
 
 **增量构建机制**（204–269）：`_compute_input_signature`（204，对 subset.csv + 全部 PDF 内容做 sha256）→ 状态存于 `databases{suffix}/.pipeline_state.json`（`_state_path` 225 / `_load_state` 229 / `_save_state` 237 / `_update_state` 248），每阶段产物是否存在用 `_output_exists`（256）判断，是否最新用 `_stage_is_fresh`（262）。输入指纹变化时旧阶段标记自动作废。
 
@@ -115,21 +117,29 @@ CLI 入口是 `main.py`（73 行），用 `click` 包装 5 个命令（见 §5�
 
 ## 3. 两条「文本化」路径 + 一家公司一个库
 
-分块(`chunk_reports`)只认 **`03_reports_markdown` 里的 `.md`**。要得到它，有两条互斥的路：
+分块(`chunk_reports`)只认 **`03_reports_markdown` 里的 `.md`**。要得到它，有两条互斥的路，
+由 `RunConfig.pdf_parser`（`src/pipeline.py:69`，**默认 `"mineru"`**）选择：
 
-### 路径 A：Docling 本地解析（离线、免费、走 GPU）
-
-```
-parse_pdf_reports → PDFParser(docling) → debug_data/01_parsed_reports/*.json
-```
-产出 docling 的结构化 JSON（`{metainfo, content:[...]}`），**不是 markdown**。
-
-### 路径 B：MinerU 云端解析（在线、按量、需 token）
+### 路径 A：MinerU 云端解析（默认，在线、按量、需 token）
 
 ```
-export_reports_to_markdown(文件名) → pdf_mineru.parse_pdf() → debug_data/03_reports_markdown/*.md
+parse_pdf_reports → parse_pdf_reports_mineru → pdf_mineru.parse_pdf(本地 PDF) → 03_reports_markdown/*.md
 ```
-`pdf_mineru` 把 PDF **上传过的 OSS 对象**交给 MinerU API，返回 markdown，再 `shutil.move` 到 `03_reports_markdown`。**注意参数是「文件名」不是「路径」**（`build_pdf_url = OSS_PDF_PREFIX + quote(file_name)`，`quote` 默认不编码斜杠，传路径会拼出错误 URL）。
+
+### 路径 B：Docling 本地解析（`--parser docling`，离线、免费、走 GPU）
+
+```
+parse_pdf_reports → PDFParser(docling) → 01_parsed_reports/*.json
+→ export_parsed_reports_to_markdown → 03_reports_markdown/*.md
+```
+产出 docling 的结构化 JSON（`{metainfo, content:[...]}`），**不是 markdown**，必须再走一次桥接。
+它也是 `serialize_tables`（依赖 `01_parsed_reports` 里的 `tables`）唯一能用的路径。
+
+`pdf_mineru` 走官方「批量文件上传解析」流程：`POST /api/v4/file-urls/batch` 申请上传链接 → `PUT` 把本地 PDF 传到 MinerU 自己的存储（**不需要带 Content-Type**）→ 平台自动提交解析任务 → 轮询 `GET /api/v4/extract-results/batch/{batch_id}` → 下载 `full_zip_url` 解压取 `full.md` → `shutil.move` 落到 `03_reports_markdown`。**已完全去掉阿里云 OSS 依赖**（原 `build_pdf_url = OSS_PDF_PREFIX + quote(file_name)` 已删除）。
+
+实测约束（比官方文档更严）：**单文件 200 页上限**，超过会返回 `number of pages exceeds limit (200 pages), please split the file and try again`，因此 `MAX_PAGES_PER_TASK = 200`；上传接口不支持 `page_ranges`，超限的 PDF 由 `_split_pdf_by_pages` 在本地用 PyPDF2 切片（222 页年报 = 200 + 22 两片）、一次性批量上传后按页序合并 `full.md`。单批最多 200 个文件。
+
+解析前先调 `check_credentials()` 做一次只读预检（`GET /extract-results/batch/credential-probe`，不消耗配额），凭证缺失或过期（HTTP 401/403、`A0202`、`A0211`）会立刻抛错并提示更新 `.env` 里的 `MINERU_API_KEY`。`parse_pdf_reports_mineru` 是**断点续跑**的：只解析 `03_reports_markdown` 里缺失的 md，输入指纹（PDF + subset.csv）不变就不会重解析，因此中途失败重跑不会重复烧配额。
 
 ### ✅ 两条路中间的桥已接通
 
@@ -139,7 +149,7 @@ export_reports_to_markdown(文件名) → pdf_mineru.parse_pdf() → debug_data/
 1. `assemble_metainfo`（`src/pdf_parsing.py`）原只认 `data['origin']['sha1']`，但 docling 的 `origin` 只有 `filename/mimetype/binary_hash`，导致解析产物 `metainfo` 永远为空、`sha1_name` 缺失；现改为按「文件名去扩展名」匹配 `subset.csv` 补全 `sha1`/`sha1_name`/`company_name`。
 2. `export_to_markdown`（`src/parsed_reports_merging.py`）在 `sha1_name` 缺失时回退到 JSON 文件名 stem。
 
-### 一家公司一个库（建库阶段，170–187）
+### 一家公司一个库（建库阶段，181–198）
 
 `subset.csv` 里 9 行报告都属同一公司「中芯国际」（`sha1` 是**每份报告 ID**，不是公司 ID）。原先按报告建库会产出 9 个 faiss/pkl，检索时需跨库合并。现改为：
 
@@ -151,7 +161,7 @@ export_reports_to_markdown(文件名) → pdf_mineru.parse_pdf() → debug_data/
 
 ## 4. 完整问答链路（`process_questions` → `QuestionsProcessor`）
 
-`Pipeline.process_questions`（381）做：若 `use_bm25_db=True` 但 BM25 库缺失则**先自动构建**（兜底）→ new 一个 `QuestionsProcessor` → 用 `_get_next_available_filename` 找不冲突的输出名 → 调 `process_all_questions`。
+`Pipeline.process_questions`（468）做：若 `use_bm25_db=True` 且 BM25 库**缺失或早于最新分块**则先自动重建（兜底）→ new 一个 `QuestionsProcessor` → 用 `_get_next_available_filename` 找不冲突的输出名 → 调 `process_all_questions`。
 
 `QuestionsProcessor`（`questions_processing.py`，574 行）内部：
 
@@ -176,10 +186,16 @@ export_reports_to_markdown(文件名) → pdf_mineru.parse_pdf() → debug_data/
 | 命令 | 方法 | 状态 |
 |---|---|---|
 | `download-models` | `Pipeline.download_docling_models()` | ✅ 可用（首次需 `HF_ENDPOINT`，见 §7） |
-| `parse-pdfs` | `pipeline.parse_pdf_reports(parallel, chunk_size, max_workers, force)` | ✅ 支持 `--parallel/--sequential`、`--chunk-size`、`--max-workers`、`--force` |
+| `parse-pdfs` | `pipeline.parse_pdf_reports(parallel, chunk_size, max_workers, force)` | ✅ 支持 `--parallel/--sequential`、`--chunk-size`、`--max-workers`、`--force`、`--parser [mineru\|docling]`（默认 `mineru`） |
 | `serialize-tables` | `pipeline.serialize_tables(max_workers)` | ✅ 调 `TableSerializer.process_directory_parallel`。会调 `gpt-4o-mini`，需 `OPENAI_API_KEY` |
-| `process-reports` | `pipeline.process_parsed_reports(force)` | ✅ 路径 A 桥 + 分块 + 建向量库；`--config {ser_tab,no_ser_tab}`、`--force` |
-| `process-questions` | `pipeline.process_questions()` | ✅ `--config {base,pdr,max}`（依赖向量库已建好；BM25 缺失会自动补建） |
+| `export-markdown` | `pipeline.export_reports_to_markdown(PDF)` | ✅ 新增。走 MinerU 上传链接流程解析**本地** PDF；`python main.py export-markdown [PDF]`，省略参数则遍历 `pdf_reports/` 下全部 PDF。会消耗 MinerU 配额 |
+| `doc2query` | `src.doc2query.augment_reports_dir(...)` | ✅ 新增。为 `chunked_reports/*.json` 的每个 chunk 生成问题并写回 `generated_questions`（已生成则跳过，断点续跑）；`--force`、`--file`、`--max-chunks`、`--num-questions`、`--chunks-per-call`、`--model` |
+| `process-reports` | `pipeline.process_parsed_reports(force)` | ✅ 路径 A 桥 + 分块 + 建向量库；`--config {ser_tab,no_ser_tab}`、`--force`、`--doc2query`（同时建 `{公司}_aug.pkl` 增强索引） |
+| `build-bm25` | `pipeline._build_databases(only=['bm25_dbs'])` | ✅ 新增。只重建 BM25（不动分块与向量库）；`--doc2query` 用「原文+问题」建增强索引，`--config {ser_tab,no_ser_tab}` |
+| `process-questions` | `pipeline.process_questions()` | ✅ `--config {base,pdr,max}`（依赖向量库已建好；BM25 缺失会自动补建）、`--doc2query`（用增强索引）、`--dialogue-knowledge`（注入历史知识）、`--force` |
+| `distill-dialogue` | `src.dialogue_distillation.distill_answers(...)` | ✅ 新增。从 `answers_*.json` 抽取并合并知识，写 `knowledge/dialogue_knowledge.json/.md`；`--max-turns`、`--model`、`--answers-dir` |
+| `health-check` | `KnowledgeBaseHealthChecker.generate_health_report` + `write_report` | ✅ 新增。缺失 / 时效-口径 / 冲突三项体检 + 加权评分，报告写 `knowledge/health_reports/`；`--company`、`--max-chunks`、`--chunks-per-call`、`--model` |
+| `kb-version create/list/compare` | `src.versioning.ChunkVersionManager`（不进 Pipeline） | ✅ 新增。切片版本管理：`create <id> --chunk-size/--chunk-overlap [--build-vector]` 生成快照；`list` 列出；`compare <A> <B> [--top-k] [--company] [--mode bm25\|hybrid] [--skip-retrieval]` 输出统计 + 检索差异报告到 `databases/versions/comparisons/` |
 
 > 所有命令的数据根目录已从 `Path.cwd()` 改为 `here()/"data"/"stock_data"`（`main.py:7` `_data_root()`），修复了从项目根目录运行时找不到 `subset.csv` 的问题。
 
@@ -188,6 +204,8 @@ export_reports_to_markdown(文件名) → pdf_mineru.parse_pdf() → debug_data/
 ---
 
 ## 6. Review 发现的问题（按严重程度，均含修复状态）
+
+> 说明：下文多处提到 `reference/CASE-知识库处理/*.py`，那是本地对照用的外部参考实现，已列入 `.gitignore`、**不随仓库分发**，路径仅用于标注设计来源。
 
 ### 6.1 ✅（已修复）数据流断桥：Docling 解析结果无法进入分块
 原状：`PageTextPreparation` 只 import 未实例化，`parse-pdfs` 产出的 `01_parsed_reports/*.json` 无法自动变成 `chunk_reports` 需要的 `03_reports_markdown/*.md`。
@@ -220,7 +238,7 @@ export_reports_to_markdown(文件名) → pdf_mineru.parse_pdf() → debug_data/
 
 ### 6.9 ✅（本次发现并修复）CLI 流程无法构建 BM25
 原状：`process-reports` 只暴露 `ser_tab/no_ser_tab`（两者 `use_bm25_db=False`），而 `process-questions --config max` 需要 BM25，按文档顺序跑会「静默缺少 BM25」。
-修复：`process_questions`（381）在 `use_bm25_db=True` 且 BM25 库缺失时自动 `create_bm25_db()`。
+修复：`process_questions`（468）在 `use_bm25_db=True` 时先经 `_bm25_is_stale()` 判断，库缺失**或早于最新分块**都会自动 `create_bm25_db()`（见 6.11）。
 
 ### 6.10 ✅（已修复）引用页码是「行号」而非「PDF 页码」
 分块时 chunk 的 `page` 字段原本存 markdown 的**行号**（`text_splitter.py` 的 `start_line`），不是 PDF 页码；真正的 PDF 页码以 `# Page N` 文本标记藏在 markdown 内容里。后果：
@@ -233,17 +251,128 @@ export_reports_to_markdown(文件名) → pdf_mineru.parse_pdf() → debug_data/
 
 验证：重建后 chunked_reports / company_documents 的 `page` 范围 = [1, 222]（各报告真实页数）；检索返回 PDF 页码（如 `page=2`、`lines=[176,205]`、`sha1=stock_10003`）；`_format_retrieval_results` 输出 `Text retrieved from page 2`。最终 `page_index` = PDF 页码 − 1（0-based，提交格式）。
 
+### 6.11 ✅（本次全链路测试发现并修复）BM25 库陈旧 → HybridRetriever `IndexError`
+现象：`python main.py process-questions --config max` 5/5 题全失败，`IndexError: list index out of range`，栈顶在 `src/retrieval.py:78 chunk = chunks[index]`。
+根因：换解析器（Docling → MinerU）后分块数从 650 变成 352，而 `bm25_dbs/中芯国际.pkl` 还是用旧分块建的；`process_questions` 原本只在「BM25 目录不存在」时重建，于是拿 650 条旧索引去索引 352 个新 chunk，必然越界。
+修复：
+1. `src/pipeline.py:447` 新增 `_bm25_is_stale()`——比较 `bm25_dbs/*.pkl` 与 `chunked_reports/*.json` 的 mtime，只要有 chunk 比最老的 pkl 新就判定过期；`process_questions`（468）据此重建，日志会打印「检测到 BM25 库早于最新分块产物，重建 BM25 数据库...」。
+2. `src/retrieval.py:73` 增加一致性校验：索引条数 ≠ chunks 条数时直接抛可读错误，而不是越界崩溃。
+
+### 6.12 ✅（本次发现并修复）DashScope 429 被降级成 `TypeError`
+现象：修好 BM25 后仍 5/5 失败，报 `TypeError: argument of type 'NoneType' is not iterable`（`src/reranking.py:137`）。
+根因：dashscope 的 `GenerationResponse` 是 **dict 子类，限流时同样返回对象**——`status_code=429`、`output=None`。原代码只判 `not rsp or not isinstance(rsp, dict)`（都能通过），随后执行 `'choices' in rsp['output']` 对 `None` 做成员判断，于是真正的 429 被完全掩盖。
+修复：新增 `LLMReranker._dashscope_chat()`，按 `status_code` 分流——200 才取 choices；429/5xx 指数退避重试 4 次；其余直接抛带 `code`/`message` 的 RuntimeError。单块与多块两条路径都改为调它。
+
+### 6.13 ✅（已解决：默认模型改为 qwen-plus）原 qwen-turbo 被限流
+`qwen-turbo` 持续返回 `Throttling.RateQuota`（间隔 75s 再试仍 429），而同一 key 的 `qwen-plus` 立刻返回 200。**现已把全项目默认模型改为 `qwen-plus`**（`src/pipeline.py:67` 的 `RunConfig.answering_model`、`max`/`pdr` 预设、`src/questions_processing.py:28`、`src/api_requests.py:678/682`、`src/reranking.py:40`），输出文件名后缀也随之变为 `_qwen_plus`（`answers_qwen_plus.json`）。仍保留两个覆盖入口：
+- 回答模型：`python main.py process-questions --config max --model qwen-plus`
+- 重排模型：环境变量 `DASHSCOPE_RERANK_MODEL`（默认 `qwen-plus`）
+用 `qwen-plus` 实测：**5/5 全部成功、0 错误、0 N/A**。
+
+### 6.14 ✅（本次发现并修复）MinerU 的 `full.md` 不含 `# Page N`，6.10 的页码修复被静默废掉
+现象：换成 MinerU 后 `chunked_reports/【财报】…年报.json` 的 `page` 范围是 **1–6951**（真实应为 1–222）——MinerU 输出的 `full.md` 里 `# Page` 出现 0 次，`src/text_splitter.py:141` 的页码映射拿不到标记，自动回退成行号，于是 `page_index` 又变回行号，`_validate_page_references` 会把 LLM 给的页码全当幻觉删掉。
+修复（`src/pdf_mineru.py`）：MinerU 的解压目录里有 `*_content_list.json`，每个内容块带 `page_idx`（0-based）。解析时用三个新函数把页码补回 markdown：
+1. `_page_blocks_from_content_list(extract_dir)`：读出 `[(页码, 文本块)]`（保持阅读顺序）；
+2. `_inject_page_markers(markdown, blocks, page_offset)`：按顺序在块所在行的行首插入 `# Page N`（只插入、不改写原文，找不到的表格/公式块跳过）；
+3. `_page_offset_from_name(pdf_path)`：从分片名 `{stem}.p201-222.pdf` 推出页码偏移 200，保证第 2 片的第 1 页映射回原 PDF 第 201 页。
+
+验证：对 8 页的券商研报做离线注入 → 8 个标记、页码 1–8、去掉标记后与原文**逐字符一致**；再用 `TextSplitter.split_markdown_file` 分块 → `page` 范围变回 1–8（此前是行号）。
+
+### 6.15 ✅（本次修复）父文档检索（PDR）静默失效：`company_documents` 里没有 `pages`
+现象：`max` 预设 `parent_document_retrieval=True`，但 `data/stock_data/databases/company_documents/中芯国际.json` 只有 `content.chunks`；`src/retrieval.py` 里 `pages = document["content"].get("pages", [])` 恒为空 → `parent_page` 恒 `None` → 永远退回小块，「父文档检索」形同虚设（配置开了等于没开）。
+根因：`pages` 原本由 Docling 的 parsed 阶段产出（`src/parsed_reports_merging.py:76`），换成 MinerU 后该阶段被跳过，只有 markdown 分块落盘。
+修复（三处）：
+1. `src/text_splitter.py` 新增 `split_markdown_pages()`——按 `# Page N` 把 markdown 聚合成整页文本；`split_markdown_reports` 改为写 `content: {chunks, pages}`，每页带 `sha1` / `file_name`。
+2. `src/ingestion.py` 新增 `_merge_company_pages()`——把各报告的页合并进 `company_documents/*.json` 的 `content.pages`。
+3. `src/retrieval.py` 新增 `find_parent_page()`——按 `(sha1, page)` 匹配父页面。**同一家公司有 9 份报告，每份都从第 1 页开始，只比页码会串到别的报告**，这是原实现的第二个隐患。
+
+验证：`company_documents/中芯国际.json` 由 0 页变为 **290 页**（唯一 `(sha1, page)` 组合也是 290，无串号）；`BM25Retriever.retrieve_by_company_name(..., return_parent_pages=True)` 返回整页文本（华泰第 1 页 3605 字符，对应小块 2471 字符），`return_parent_pages=False` 仍返回小块；问答 5/5 成功。
+
+### 6.16 ✅（本次新增）启动时数据库检测：已存在就不重建
+- `python main.py process-reports` / `process-questions` 启动时先调 `Pipeline.check_databases()` 检查 `chunked_reports` / `vector_dbs` / `company_documents` / `bm25_dbs` 是否存在且非空：全都存在就打印「数据库检测通过…跳过重建」直接进问答。
+- 缺哪个补哪个（`Pipeline._build_databases(only=[...])`）；`--force` 强制全量重建（`process-questions` 的 `--force` 是本次新增开关）。
+- `process_parsed_reports` 也改为「产物存在即跳过」：输入指纹变化只打印提示，不再自动重建（想用新 PDF 重建请加 `--force`）。
+- 唯一例外：BM25 索引比最新分块还旧时仍然自愈重建，否则 `HybridRetriever` 会拿旧下标越界。
+
+### 6.17 ✅（本次修复）LLM 重排的分数被硬编码成 `0.0`，等于没重排
+现象：`LLMReranker` 默认 `provider="dashscope"`，而 dashscope 分支把 `relevance_score` 直接写成 `0.0`（单块 `get_rank_for_single_block`、多块 `get_rank_for_multiple_blocks`，原注释「dashscope 只返回字符串，暂不做结构化解析」）。
+后果：`combined_score = 0.7*0 + 0.3*distance`，排序完全由向量距离决定，LLM 分数被丢弃——「LLM 重排」形同虚设，还白花 qwen-plus 配额（默认 `documents_batch_size=4` 走的正是多块这条路径）。
+修复：
+1. `LLMReranker.__init__` 用 `prompts.build_system_prompt(instruction, "", _schema_source(schema))` 生成**带 JSON Schema 的 system prompt**——dashscope 没有 openai 的 `response_format`，只能靠提示词约束输出格式。
+2. `_schema_source(schema)`：`inspect.getsource` + 去掉 4 空格缩进，把 `RetrievalRankingSingleBlock` / `RetrievalRankingMultipleBlocks` 的源码当 schema 写进提示词。
+3. `extract_json_object(text)`：先剥 ```json 围栏，再从第一个 `{` 开始做括号配对（跳过字符串内括号与转义），只解析配平的那一小段——容忍模型在 JSON 前后加解释。
+4. `clamp_score()` 把分数收敛到 `[0,1]`；`fallback_score()` 在 JSON 解析失败时正则兜底（先找 `relevance_score: x`，再找最后一个 0~1 小数），并 `print` 警告，**不再静默降级**。
+5. 多块路径按条数对齐：模型少返回几条就按 0 分补齐并告警。
+6. 顺带修掉单块 `user_prompt` 里换行被写成字面量 `/n` 的老 bug（提示词格式此前实际是损坏的）。
+7. **距离归一化**：`distance` 的来源并不统一——向量路径是 `1/(1+cos)∈(0,1]`，BM25 路径却是未归一化的原始分（实测 13~17）。直接与 `[0,1]` 的 LLM 分数加权，距离项会压倒 LLM 项（`0.3*17=5.1` 远大于 `0.7*1.0`），排序照样退化成「按距离排」。`rerank_documents` 现在先对本批候选做 **min-max 归一化**再融合，两项才同量级。
+
+验证：
+- `get_rank_for_single_block("中芯国际2024年营业收入是多少？", "中芯国际2024年实现营业收入人民币577.96亿元，同比增长27.7%。")` → `relevance_score=1.0`；同批的「2023 年资本开支」块 → `0.0`（此前两个都是 0.0）。
+- 归一化前，8 个候选里 BM25 分最高（17.62）但 LLM 只给 0.5 的块排第 1；归一化后 LLM 给 1.0 的块升到第 1（`combined=0.878`），融合分重新落在 `[0,1]`。
+- 问答链路仍 5/5 成功，且日志里没有任何「未解析出 JSON」的告警。
+
+### 6.18 ✅（本次修复）重排链路的三个遗留问题
+1. **PDR 结果缺 `sha1` / `file_name`**：`retrieve_by_company_name(return_parent_pages=True)` 的整页分支只返回 `{distance, page, text}`，导致答案 `references` 里 `pdf_sha1` 是空串。现已补上两个字段（页对象里没有时回退到 chunk 上的值）；同时把 `seen_pages` 去重键从「页码」改成「`(sha1, page)`」——同一公司 9 份报告都从第 1 页开始，只按页码去重会误删其他报告的同一页。
+2. **重排候选池没有召回放大**：原先向量/BM25 各自只取 `llm_reranking_sample_size` 条，RRF 融合后又截断到同一个数，重排池实际上就是「两路 top-N 的交集」，排在 N 名之后的块永远没有翻盘机会。现在新增 `recall_expansion: int = 2` 参数：两路各取 `sample_size × 倍数` 条再融合，最后仍截断到 `sample_size` 送去重排，**LLM 调用次数不变**。
+3. **兜底分数仍是 0 分**：模型不吐 JSON 时整批被判 0 分，等于把这些块直接排到最后。现在解析不出分数时返回 `None`，由 `rerank_documents` **退回归一化向量分**（`combined_score = 归一化距离`），并在结果里打 `rerank_fallback: True` 标记、打印告警——排序退化为「按距离排」，而不是被随机打成 0 分。
+
+实测：BM25/向量两条 PDR 路径都返回 `sha1` + `file_name`（如 `stock_10001` / `【财报】中芯国际：中芯国际2024年年度报告.md`）；日志出现「开始向量检索（召回放大 x2，取 56 条）」；问答 5/5 成功。
+
+### 6.19 ✅（本次新增）Doc2Query：三处「照搬」翻车点与对策
+参考实现 `reference/CASE-知识库处理/1-知识库问题生成与检索优化-BM25.py` 的逻辑能跑通，但直接搬进本项目有三处会坏：
+
+1. **独立「问题索引」→ 必然 `IndexError`**：参考实现把每个生成问题当成一篇独立文档建 BM25，文档数 = chunk 数 × 问题数（默认 5 倍）。本项目 `BM25Retriever` 用**与 chunk 相同的下标**取原文（`src/retrieval.py:113` 的 `chunk = chunks[index]`，向量路径同理在 `src/retrieval.py:290`），索引条数与 `chunks` 条数一旦不等就会越界。对策：`build_augmented_text(chunk)`（`src/doc2query.py:49`）把「原文 + `\n\n相关问题：` + 问题」拼回**同一个文档**，索引与 chunk 严格 1:1；`src/retrieval.py:103` 另加了「索引条数 ≠ chunks 条数」的可读报错，不再裸越界。
+2. **分词口径必须一致**：参考实现用 jieba，本项目索引期（`src/ingestion.py`）与查询期（`src/retrieval.py`）都走 `src/tokenization.py:12` 的 `tokenize_for_bm25`。混用会让新索引与既有 BM25 库的切词方式不同、检索分数不可比，因此 `src/doc2query.py` 只做问题扩写，**不引入 jieba**。
+3. **没有断点续跑 → 重复烧配额**：`Doc2QueryGenerator.generate_for_chunks`（`src/doc2query.py:110`）先过滤掉已带 `generated_questions` 的 chunk，只处理待生成部分；单批失败在 `src/doc2query.py:123` 被捕获后只跳过该批并打印批次号，下次重跑会自然续上，不会让整份报告前功尽弃。
+
+落盘与切换：增强索引单独写成 `{公司}_aug.pkl`（`BM25Ingestor.process_reports(..., use_generated_questions=True)`，`src/ingestion.py:100`），**不覆盖**原 `content` 索引；检索侧 `BM25Retriever(index_variant="augmented")`（`src/retrieval.py:59`）读它，`HybridRetriever(use_doc2query=True)`（`src/retrieval.py:352`）切换。默认关闭：`RunConfig.use_doc2query: bool = False`（`src/pipeline.py:65`），需显式跑 `doc2query` + `build-bm25 --doc2query` 再用 `process-questions --doc2query`。
+
+**实测（全量跑完）**：`python main.py doc2query --file 财报` 为年报 296 个 chunk 生成 1475 个问题（4~6 秒/chunk，途中 `ReadTimeout` 由 `src/llm_utils.py` 的重试兜住），补跑其余 8 份后 **377/377 个 chunk 全部带问题**；`build-bm25 --doc2query` 重建 `中芯国际_aug.pkl`（2.33 MB），`process-questions --config max --doc2query` 端到端 **5/5 成功、0 报错**（`answers_qwen_plus_06.json`），答案与页码引用正常。
+**效果评估要诚实**：在 5 个手写问题（营收 / 毛利率 / 研发 / 产能利用率 / 资本开支，用「关键字首次出现排名」作代理指标）上，`content` 与 `augmented` 的 Hit@5 均为 5/5，MRR 分别 1.00 / 0.90；单题对比里也出现过 augmented 把「2024年营业收入」首位从工艺平台表（15.77）换成损益表（27.31）的正例。结论：链路正确、检索结果确实发生变化，但**没有标注数据就无法证明整体增益**——这正是参考实现的「准确率评估」在本项目不可复现的原因。
+**顺手修掉两个会毁数据的缺陷**：`augment_reports_dir` 的 `force=True` 以前会对整份文件 `pop("generated_questions")` 再只重跑前 `max_chunks` 个，导致其余 chunk 的问题被永久删除（已改为只清理本次处理的切片，实测 5 chunk 报告跑 `force+max_chunks=2` 后第 3–5 个仍保留）；写回改为「临时文件 + `os.replace`」原子替换，中途被杀不会留下半截 JSON。
+
+### 6.20 ✅（本次新增）对话知识沉淀：载体改写与「需求/问题」过滤
+参考实现 `reference/CASE-知识库处理/2-对话知识沉淀.py` 的输入是一段 `role/content` 对话列表，本项目的「对话」实际是 `data/stock_data/answers_*.json` 里的历史问答，因此 `src/dialogue_distillation.py` 做了三处改写：
+
+1. **按文件读轮次**：`_load_answers`（`src/dialogue_distillation.py:68`）同时兼容 `{"answers": [...]}` 与裸列表两种落盘格式，把每条 `question_text/question` + `value/final_answer` + `references` 当作一轮；`N/A` 回答直接丢弃，回答截断到 1500 字符。
+2. **保留「需求 / 问题」过滤口径**：`SKIP_KNOWLEDGE_TYPES = {"需求", "问题"}`（`src/dialogue_distillation.py:32`），`distill_answers`（`src/dialogue_distillation.py:148`）在入库前按 `knowledge_type` 丢弃这两类——它们描述的是「用户想做什么」，不是可复用的财报事实。保留的类型只有 事实 / 流程 / 注意。
+3. **补上回灌环节**：`_merge_by_type`（`src/dialogue_distillation.py:121`）按类型分组让 LLM 合并去重，并用 `(类型, 内容前 50 字)` 的频次给 `confidence/frequency` 加权；产物写 `knowledge/dialogue_knowledge.json` 与可读版 `.md`（`src/dialogue_distillation.py:275`）。`DialogueKnowledgeStore`（`src/dialogue_distillation.py:219`）用 BM25 检索，`build_context`（`src/dialogue_distillation.py:260`）把命中知识拼到 `rag_context` 前面（上限 1200 字符）。
+
+接入点：`QuestionsProcessor.get_answer_for_company`（`src/questions_processing.py:141`）在 `rag_context` 构造后注入，日志打印 `[对话知识] 注入历史知识 N 字符`（`src/questions_processing.py:181`）；构造参数 `use_dialogue_knowledge / dialogue_knowledge_path`（`src/questions_processing.py:34-35`），由 `RunConfig.use_dialogue_knowledge`（`src/pipeline.py:66`）和 CLI `process-questions --dialogue-knowledge` 打开。实测 `distill-dialogue --max-turns 5`：抽取 16 条、合并后 14 条。
+
+### 6.21 ✅（本次新增）健康度检查：必须分批 + 财报口径的「过期」
+参考实现 `reference/CASE-知识库处理/3-知识库健康度检查.py` 把整个知识库塞进一个 prompt（示例只有 5 条）。本项目 9 份报告共 **377 个 chunk**，单 prompt 既超长又会让模型漏检，因此 `src/health_check.py` 必须改写：
+
+1. **强制分批**：`DEFAULT_CHUNKS_PER_CALL = 40`（`src/health_check.py:25`），`_batches`（`src/health_check.py:119`）按批切分，三项检查各自对分批结果聚合——覆盖率/时效/一致性取各批分数的平均值，明细则合并去重；`_format_chunks`（`src/health_check.py:112`）每块截断到 700 字符，并带上稳定 `chunk_id`。
+2. **稳定 chunk id**：本项目 chunk 没有 `id` 字段，参考实现直接取 `chunk['id']` 会 `KeyError`。`_chunk_id`（`src/health_check.py:68`）用「公司 | `sha1` 前 8 位 | 页码 | 序号」拼出可回查原文的 id。
+3. **「过期」改判为「口径/期次不一致」**：财报是历史快照，不存在「按今天日期过期」。`_OUTDATED_SYSTEM`（`src/health_check.py:37`）把时效定义为：同一指标在不同报告/不同期次数值或口径不一致（GAAP vs Non-GAAP、单位不同）、本应出现最新期数据的位置仍是旧期、或「同比」未标基期导致结论不可验证。
+
+评分沿用参考实现权重：`覆盖率*0.4 + 时效*0.3 + 一致性*0.3`（`calculate_overall_health_score`，`src/health_check.py:206`）；`get_health_level`（`src/health_check.py:216`）分档为 ≥0.8 优秀 / ≥0.6 良好 / ≥0.4 一般 / 其余需要改进。`write_report`（`src/health_check.py:311`）把 JSON + Markdown 写到 `data/stock_data/databases/knowledge/health_reports/health_report_{时间戳}.json/.md`。实测 `health-check --max-chunks 40`：覆盖率 0.8 / 时效 0.32 / 一致性 0.68，总分 **0.62（良好）**，检出 4 处冲突。
+
+### 6.22 ✅（本次新增）切片版本 A/B：跨粒度相似度不能用精确匹配
+
+「切片版本 A/B 对比」把一套切分参数固化成快照（`databases/versions/<id>/`，含分块 + 公司合并文档 + BM25，可选 FAISS），再对两个版本做统计与检索对照。落地时踩到两个必须先解决的问题：
+
+1. **相似度算法**：第一版用「分块文本 sha1 集合的 Jaccard」算 top-k 重叠，结果恒为 **0.00%** —— `chunk_size=30` 与 `chunk_size=60` 切出的块文本永不相等，连 Top-1 明明是同一页同一段也判成「不同」。改用**字符 3-gram Jaccard**（`src/versioning.py:66`）后同组数据变为 **52.08%**，Top-1 同页率 60%。跨切分粒度只能比 n-gram，不能比精确文本。
+2. **参数守卫**：`chunk_overlap >= chunk_size` 会让 `TextSplitter.split_markdown_file` 的步长 `chunk_size - chunk_overlap` 变成 0 而**死循环**，`create()` 入口（`src/versioning.py:117–120`）直接 `ValueError`。
+
+对照口径：页码重叠（`{(sha1, page)}` Jaccard）、内容重叠（3-gram Jaccard）、Top-1 同页率、top-k 上下文总字符数。`--mode hybrid` 走真实 RRF 混合但**显式关闭 LLM 重排**（`llm_reranking=False`），避免把重排随机性混进切分参数的归因。**不报准确率**：`questions.json` 没有 gold chunk 标注。
+
+实测 v30_5 vs v60_10：分块 377 → 190（−49.6%）、平均字符 2282 → 4595（+101.3%）、top-10 上下文 20198 → 36972 字符（+83%）、页码重叠 30.1%、内容重叠 47.5%、Top-1 同页率 60%。
+
 ---
 
 ## 7. 环境与密钥依赖（本机已排查）
 
 | 依赖 | 用途 | 状态 |
 |---|---|---|
-| `DASHSCOPE_API_KEY` | **embedding(`text-embedding-v1`) + qwen-turbo 回答 + LLM 重排** 共用 | ✅ 已在 `.env` |
-| `MINERU_API_KEY` | MinerU 云端解析（路径 B） | ✅ 已在 `.env`（且 PDF 需先传到 OSS，9 份已验 HTTP 200） |
+| `DASHSCOPE_API_KEY` | **embedding(`text-embedding-v1`) + qwen-plus 回答 + LLM 重排** 共用；Doc2Query / 健康度检查也走它 | ✅ 已在 `.env` |
+| `DASHSCOPE_CHAT_MODEL` | Doc2Query、健康度检查等公共 `chat()` 的对话模型 | 可选，默认 `qwen-plus`（`src/llm_utils.py:78`） |
+| `DASHSCOPE_KNOWLEDGE_MODEL` | 对话知识沉淀的抽取/合并模型 | 可选，默认 `qwen-plus`（`src/dialogue_distillation.py:30`） |
+| `MINERU_API_KEY` | MinerU 云端解析（**默认解析器**） | ✅ 已在 `.env`。本地 PDF 直传 MinerU 存储（`POST /api/v4/file-urls/batch` 取上传链接 → `PUT` 上传），**不再需要 OSS**；单文件上限 **200 页**，超限由 `pdf_mineru._split_pdf_by_pages` 本地拆分；解析前由 `pdf_mineru.check_credentials()` 预检，凭证过期直接报错提示更新 |
 | `OPENAI_API_KEY` / `GEMINI_API_KEY` | 可选 provider | ✅ 在 `.env` |
 | `JINA_API_KEY` | Jina 重排（`JinaReranker`） | ✅ 在 `.env` |
-| `HF_ENDPOINT=https://hf-mirror.com` | 下载 Docling 模型 | 需在 shell 导出（见下） |
+| `HF_ENDPOINT=https://hf-mirror.com` | 下载 Docling 模型 | ✅ 在 `.env` |
 | `docling==2.14.0` 及钉版 | `requirements.txt` 已钉定 | ✅ 详见下方 |
 
 **关于 `.env` 的加载**：只有 `pdf_mineru.py` 在模块顶层调用了 `load_dotenv()`，而 `pipeline.py` import 它，所以「只要 import `src.pipeline`，`.env` 就会被载入」。这是隐式依赖——建议在入口显式 `from dotenv import load_dotenv; load_dotenv()`。
@@ -258,26 +387,65 @@ export_reports_to_markdown(文件名) → pdf_mineru.parse_pdf() → debug_data/
 
 ```bash
 cd ~/project/RAG-cy && source .venv/bin/activate
-export HF_ENDPOINT=https://hf-mirror.com          # 关键，否则模型下载被重置
 
-# 0) 确保 .env 有 DASHSCOPE_API_KEY（embedding + 回答 + 重排必需）
+# 0) 确保 .env 有 DASHSCOPE_API_KEY（embedding + 回答 + 重排必需）与 MINERU_API_KEY（默认解析器必需）
 
-# 1) 首次：下载 Docling 模型（GPU 上约 15s，首次含下载约 4 分钟）
-python main.py download-models
-
-# 2) 解析 PDF → 01_parsed_reports（路径 A，Docling 本地解析；输入无更新时自动跳过）
+# 1) 解析 PDF → 03_reports_markdown（默认 MinerU 云端解析：本地 PDF 直传，无需 OSS。
+#    已存在的 md 会跳过，只补缺失的，因此中途失败重跑不会重复消耗配额）
 python main.py parse-pdfs
 
-# 3) 桥接(01→03 markdown) + 分块 + 建向量库（一家公司一个库；输入无更新时自动跳过）
-python main.py process-reports
+# 2) 分块 + 建向量库（一家公司一个库）
+python main.py process-reports --config no_ser_tab
 
-# 4) 问答（max = 向量 + BM25 混合 + LLM 重排 + 父文档检索 + qwen-turbo；BM25 缺失会自动补建）
+# 3) 问答（max = 向量 + BM25 混合 + LLM 重排 + 父文档检索 + qwen-plus；启动时先检测数据库，已存在则跳过重建）
 python main.py process-questions --config max
 ```
 
-> 路径 B（MinerU OSS 解析）备选：跳过步骤 2，改为对每个 PDF 调用
-> `Pipeline.export_reports_to_markdown(文件名)`（注意传「文件名」不是「路径」，见 §3），
-> 其余步骤不变。
+> 改用 Docling（离线、免费、需 GPU）时：先 `python main.py download-models`，再
+> `python main.py parse-pdfs --parser docling`，后续两步不变（此时才会执行 `01_parsed_reports → 03_reports_markdown`
+> 的桥接，并且只有这条路能用 `serialize_tables` 的表格序列化）。
+> 想单独重解析某一份 PDF：`python main.py export-markdown [PDF]`（不带参数则遍历 `pdf_reports/`）。
+
+### 可选：知识库运维
+
+前三步跑通后，按需开启以下能力（均默认关闭，不跑不影响原有链路）。
+
+**A. Doc2Query 问题扩写 → 增强 BM25**
+
+```bash
+# 1) 为 chunk 生成问题并写回 chunked_reports（先小样本验证，再全量）
+python main.py doc2query --max-chunks 20
+python main.py doc2query                 # 全量；已生成的 chunk 会跳过
+
+# 2) 只重建 BM25 增强索引（不动分块与向量库）
+python main.py build-bm25 --doc2query
+
+# 3) 问答时选用增强索引
+python main.py process-questions --config max --doc2query
+```
+
+**B. 对话知识沉淀 → 注入问答上下文**
+
+```bash
+# 从历史 answers_*.json 抽知识（--max-turns 控制轮次，便于先试）
+python main.py distill-dialogue --max-turns 5
+python main.py distill-dialogue           # 全量历史问答
+
+# 问答时把命中的历史知识拼到 rag_context 前面
+python main.py process-questions --config max --dialogue-knowledge
+```
+
+**C. 知识库健康度检查**
+
+```bash
+# 先抽 40 个 chunk 试跑，再全量（全量 377 个 chunk 会按 40 块/批多次调用）
+python main.py health-check --max-chunks 40
+python main.py health-check
+# 指定公司：python main.py health-check --company 中芯国际
+```
+
+> 产物都在 `data/stock_data/databases/knowledge/` 下：`dialogue_knowledge.json/.md` 与 `health_reports/health_report_*.json/.md`；Doc2Query 的问题则直接写回 `chunked_reports/*.json` 的 `generated_questions` 字段。
+
 
 Notebook 里单条试跑：
 
@@ -298,13 +466,13 @@ print(ans)
 |---|---|
 | 路径派生 | `src/pipeline.py:23-51` |
 | 运行参数默认值 | `src/pipeline.py:52-68` |
-| 各阶段方法 | `src/pipeline.py:70-446` |
+| 各阶段方法 | `src/pipeline.py:71-581` |
 | 增量构建机制 | `src/pipeline.py:204-269` |
 | 配置预设 | `src/pipeline.py:448-483` |
 | `__main__` 一键跑通 | `src/pipeline.py:490-507` |
-| CLI | `main.py:5-70` |
+| CLI | `main.py:16-289`（含 `kb-version` 命令组 202–289） |
 | Docling 解析 | `src/pdf_parsing.py`（`PDFParser`、`parse_and_export`、`parse_and_export_parallel`、`assemble_metainfo`） |
-| MinerU 解析 | `src/pdf_mineru.py`（`parse_pdf`） |
+| MinerU 解析（默认，本地 PDF 上传，无 OSS） | `src/pdf_mineru.py`（`parse_pdf`、`check_credentials`、`apply_upload_urls`、`upload_file`、`wait_for_batch`、`_split_pdf_by_pages`）；调度在 `src/pipeline.py` 的 `parse_pdf_reports` / `parse_pdf_reports_mineru` |
 | 分块 | `src/text_splitter.py`（`TextSplitter.split_markdown_reports`） |
 | 中文 BM25 分词 | `src/tokenization.py`（`tokenize_for_bm25`） |
 | 嵌入 + faiss（按公司合并） | `src/ingestion.py`（`VectorDBIngestor.process_reports`） |
@@ -316,12 +484,17 @@ print(ans)
 | API 封装 | `src/api_requests.py`（`APIProcessor`、`BaseDashscopeProcessor`） |
 | 报告规整（已接线） | `src/parsed_reports_merging.py`（`PageTextPreparation.export_to_markdown`） |
 | 表格序列化（已接线） | `src/tables_serialization.py`（`TableSerializer.process_directory_parallel`） |
+| Doc2Query 问题扩写 | `src/doc2query.py`（`Doc2QueryGenerator`、`build_augmented_text`、`generate_for_chunks`、`augment_reports_dir`）；详见 `docs/src/doc2query.md` |
+| LLM 公共底座 | `src/llm_utils.py`（`chat`、`chat_json`、`extract_json_object`）；详见 `docs/src/llm_utils.md` |
+| 对话知识沉淀 | `src/dialogue_distillation.py`（`extract_knowledge_from_turn`、`_merge_by_type`、`distill_answers`、`DialogueKnowledgeStore`）；详见 `docs/src/dialogue_distillation.md` |
+| 知识库健康度检查 | `src/health_check.py`（`load_chunks`、`KnowledgeBaseHealthChecker`、`get_health_level`、`write_report`）；详见 `docs/src/health_check.md` |
+| 切片版本 A/B 对比 | `src/versioning.py`（`ChunkVersionManager.create` 98、`compare_statistics` 262、`compare_retrieval` 324、`write_report` 397）；CLI 在 `main.py:202-289`；详见 `docs/src/versioning.md` |
 
 ---
 
 ## 10. 上手优先级建议
 
 1. 读 §3 理解「两条文本化路径 + 一家公司一个库」——这是本项目数据流的核心。
-2. 跑一遍 §8 的流程，确认 `parse-pdfs → process-reports → process-questions --config max` 链通（本次已实测 5/5 题全通过）。
+2. 跑一遍 §8 的流程，确认 `parse-pdfs → process-reports → process-questions --config max` 链通。本次已用 MinerU 重新解析 9 份 PDF（含 222 页年报拆片）、重建 352 个 chunk 与向量库，问答 **5/5 全部成功**（qwen-plus；qwen-turbo 当时被限流，见 6.13）。
 3. 需要切换表格序列化时用 `process-reports --config ser_tab`（先跑 `serialize-tables`），注意其建库目录是 `databases_ser_tab/`，与 `max` 的 `databases/` 隔离。
-4. 历史 review 问题已全部闭环（§6 各项均标 ✅）。另注一处未触发隐患：`full_context=True` 时 `VectorRetriever.retrieve_all`（`src/retrieval.py:296`）仍按 Docling 的 `content.pages` 读取，对 markdown 分块产物会 KeyError——当前三个 config 均未启用 `full_context`，本次未动。
+4. 历史 review 问题已全部闭环（§6 各项均标 ✅，6.13 为环境配额问题）。另注一处未触发隐患：`full_context=True` 时 `VectorRetriever.retrieve_all`（`src/retrieval.py:296`）仍按 Docling 的 `content.pages` 读取，对 markdown 分块产物会 KeyError——当前三个 config 均未启用 `full_context`，本次未动。

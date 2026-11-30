@@ -1,6 +1,7 @@
-# Qwen-Turbo API的基础限流设置为每分钟不超过500次API调用（QPM）。同时，Token消耗限流为每分钟不超过500,000 Tokens
+# DashScope（Qwen-Plus）的基础限流：每分钟不超过 500 次 API 调用（QPM），Token 消耗不超过 500,000 Tokens/分钟
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Dict
 from pyprojroot import here
 import logging
 import os
@@ -49,6 +50,11 @@ class PipelineConfig:
         self.merged_reports_path = self.debug_data_path / self.merged_reports_dirname
         self.reports_markdown_path = self.debug_data_path / self.reports_markdown_dirname
 
+        # 对话知识沉淀的产物（健康度检查报告也放这里）
+        self.knowledge_path = self.databases_path / "knowledge"
+        self.dialogue_knowledge_path = self.knowledge_path / "dialogue_knowledge.json"
+        self.health_report_path = self.knowledge_path / "health_reports"
+
 @dataclass
 class RunConfig:
     # 运行流程参数配置
@@ -56,16 +62,19 @@ class RunConfig:
     parent_document_retrieval: bool = False
     use_vector_dbs: bool = True
     use_bm25_db: bool = False
+    use_doc2query: bool = False  # BM25 是否用 Doc2Query「原文+生成问题」增强索引（需先跑 doc2query 命令）
+    use_dialogue_knowledge: bool = False  # 是否把「对话知识沉淀」产出的历史知识注入 rag_context
     llm_reranking: bool = False
     llm_reranking_sample_size: int = 30
     top_n_retrieval: int = 10
-    parallel_requests: int = 1 # 并行的数量，需要限制，否则qwen-turbo会超出阈值
+    parallel_requests: int = 1 # 并行的数量，需要限制，否则 qwen-plus 会超出阈值
     pipeline_details: str = ""
     submission_file: bool = True
     full_context: bool = False
     api_provider: str = "dashscope" #openai
-    answering_model: str = "qwen-turbo" # gpt-4o-mini-2024-07-18 or "gpt-4o-2024-08-06"
+    answering_model: str = "qwen-plus" # gpt-4o-mini-2024-07-18 or "gpt-4o-2024-08-06"
     config_suffix: str = ""
+    pdf_parser: str = "mineru"  # PDF 解析后端：mineru（默认，MinerU 云端解析）| docling（本地解析）
 
 class Pipeline:
     def __init__(self, root_path: Path, subset_name: str = "subset.csv", questions_file_name: str = "questions.json", pdf_reports_dir_name: str = "pdf_reports", run_config: RunConfig = RunConfig()):
@@ -136,20 +145,30 @@ class Pipeline:
 
     def export_reports_to_markdown(self, file_name):
         """
-        使用 pdf_mineru.py，将指定 PDF 文件转换为 markdown，并放到 reports_markdown_dirname 目录下。
-        :param file_name: PDF 文件名（如 '【财报】中芯国际：中芯国际2024年年度报告.pdf'）
+        使用 pdf_mineru.py 解析**本地** PDF（申请上传链接 → 上传到 MinerU 存储 → 轮询取回），
+        转换为 markdown 放到 reports_markdown_dirname 目录下。不再依赖阿里云 OSS。
+        :param file_name: PDF 文件名（相对 pdf_reports 目录，如 '【财报】中芯国际：中芯国际2024年年度报告.pdf'），
+                          或任意本地 PDF 路径
         """
-        print(f"开始处理: {file_name}")
-        md_path = pdf_mineru.parse_pdf(file_name)
-        if not os.path.exists(md_path):
+        pdf_path = Path(str(file_name)).expanduser()
+        if not pdf_path.is_absolute():
+            candidate = self.paths.pdf_reports_dir / pdf_path
+            pdf_path = candidate if candidate.is_file() else Path.cwd() / pdf_path
+        if not pdf_path.is_file():
+            raise FileNotFoundError(
+                f"未找到 PDF：{file_name}（已尝试 {pdf_path} 与 {self.paths.pdf_reports_dir}）"
+            )
+
+        print(f"开始处理: {pdf_path}")
+        md_path = Path(pdf_mineru.parse_pdf(pdf_path))
+        if not md_path.is_file():
             print(f"未找到 markdown 文件: {md_path}")
             return
         # 目标目录
         os.makedirs(self.paths.reports_markdown_path, exist_ok=True)
-        # 目标文件名为原始 file_name，扩展名改为 .md
-        base_name = os.path.splitext(file_name)[0]
-        target_path = os.path.join(self.paths.reports_markdown_path, f"{base_name}.md")
-        shutil.move(md_path, target_path)
+        # 目标文件名为原始 PDF 的 stem，扩展名改为 .md
+        target_path = self.paths.reports_markdown_path / f"{pdf_path.stem}.md"
+        shutil.move(str(md_path), str(target_path))
         print(f"已将 {md_path} 移动到 {target_path}")
 
     def chunk_reports(self):
@@ -177,14 +196,19 @@ class Pipeline:
         vdb_ingestor.process_reports(input_dir, output_dir, company_docs_dir)
         print(f"Vector databases created in {output_dir}")
     
-    def create_bm25_db(self):
-        """从分块报告创建BM25数据库"""
+    def create_bm25_db(self, use_generated_questions: bool = False):
+        """从分块报告创建BM25数据库
+
+        `use_generated_questions=True` 时额外建一份 Doc2Query 增强索引（`{公司}_aug.pkl`），
+        检索侧通过 `RunConfig.use_doc2query` 选用。
+        """
         input_dir = self.paths.documents_dir
         output_file = self.paths.bm25_db_path
-        
+
         bm25_ingestor = BM25Ingestor()
-        bm25_ingestor.process_reports(input_dir, output_file)
-        print(f"BM25 database created at {output_file}")
+        bm25_ingestor.process_reports(input_dir, output_file, use_generated_questions=use_generated_questions)
+        variant = "（Doc2Query 增强索引 *_aug.pkl）" if use_generated_questions else ""
+        print(f"BM25 database created at {output_file}{variant}")
     
     def serialize_tables(self, max_workers: int = 10):
         """对 01_parsed_reports 里的表格调用 LLM 做序列化，结果写回原 JSON 的 tables[].serialized。
@@ -269,11 +293,20 @@ class Pipeline:
         return self._output_exists(output_path)
 
     def parse_pdf_reports(self, parallel: bool = True, chunk_size: int = 2, max_workers: int = 10, force: bool = False):
-        """解析 PDF 报告（支持并行处理）。
+        """解析 PDF 报告，产出 markdown（03_reports_markdown）。
+
+        解析后端由 run_config.pdf_parser 决定：
+          - "mineru"（默认）：MinerU 云端解析，本地 PDF 直传后直接得到 markdown；
+          - "docling"：本地 Docling 解析，先写 01_parsed_reports，再由
+            export_parsed_reports_to_markdown 规整成 markdown。
 
         启动时检测原始输入数据：若输入指纹未变化且解析产物已存在，则跳过解析；
         传入 force=True 可强制重新解析。
         """
+        if self.run_config.pdf_parser == "mineru":
+            self.parse_pdf_reports_mineru(force=force)
+            return
+
         signature = self._compute_input_signature()
         if not force and self._stage_is_fresh(signature, "parsed", self.paths.parsed_reports_path):
             print("输入数据无更新，跳过 PDF 解析（force=True 可强制重跑）。")
@@ -296,12 +329,58 @@ class Pipeline:
         # 重新解析后，下游阶段（markdown/chunk/向量）全部失效
         self._update_state(signature, {"parsed": True, "markdown": False, "chunked": False, "vectorized": False, "bm25": False})
 
+    def parse_pdf_reports_mineru(self, force: bool = False):
+        """用 MinerU 解析 pdf_reports 下的全部 PDF，直接产出 03_reports_markdown/*.md。
+
+        单份 PDF 的流程：申请上传链接 → 上传到 MinerU 自己的存储 → 轮询批次结果 →
+        下载 zip 解压取 full.md。超过 pdf_mineru.MAX_PAGES_PER_TASK 页的文档由
+        pdf_mineru 在本地切片、批量上传后再按页序合并，因此无需 page_ranges 参数。
+
+        解析前会先做一次只读的凭证预检，MINERU_API_KEY 缺失/过期时立即报错并提示更新 .env。
+        """
+        signature = self._compute_input_signature()
+        pdf_paths = sorted(self.paths.pdf_reports_dir.glob("*.pdf"))
+        if not pdf_paths:
+            raise FileNotFoundError(f"未在 {self.paths.pdf_reports_dir} 找到任何 PDF")
+
+        # 输入（PDF / subset.csv）变化就全部重解析；否则只补缺失的 markdown。
+        # 这样中途失败后重跑，不会把已经消耗过 MinerU 配额的报告再解析一遍。
+        input_changed = self._load_state().get("input_signature") != signature
+        targets = {pdf: self.paths.reports_markdown_path / f"{pdf.stem}.md" for pdf in pdf_paths}
+        pending = [
+            pdf for pdf in pdf_paths
+            if force or input_changed or not self._output_exists(targets[pdf])
+        ]
+        if not pending:
+            print("全部 markdown 已存在且输入无变化，跳过 MinerU 解析（force=True 可强制重跑）。")
+            self._update_state(signature, {"parsed": True, "markdown": True})
+            return
+
+        pdf_mineru.check_credentials()
+        print("MinerU 凭证校验通过（MINERU_API_KEY 可用）")
+        os.makedirs(self.paths.reports_markdown_path, exist_ok=True)
+
+        total = len(pending)
+        for index, pdf_path in enumerate(pending, start=1):
+            print(f"[{index}/{total}] MinerU 解析：{pdf_path.name}")
+            md_path = Path(pdf_mineru.parse_pdf(pdf_path))
+            target_path = targets[pdf_path]
+            shutil.move(str(md_path), str(target_path))
+            print(f"  -> {target_path}")
+
+        self._update_state(signature, {"parsed": True, "markdown": True, "chunked": False, "vectorized": False, "bm25": False})
+        print(f"MinerU 解析完成，共 {total} 份 markdown，已写入 {self.paths.reports_markdown_path}")
+
     def export_parsed_reports_to_markdown(self):
         """路径 A（Docling 解析）：把 01_parsed_reports/*.json 规整成 markdown，写到 03_reports_markdown。
 
         这是 Docling 解析产物与 chunk_reports 之间的桥：chunk_reports 只读 03_reports_markdown，
         而 parse_pdf_reports 只写 01_parsed_reports，此前缺少这一步导致数据流断裂。
+        MinerU 模式下 markdown 已在解析阶段直接产出，本步骤自动跳过。
         """
+        if self.run_config.pdf_parser == "mineru":
+            print("MinerU 模式下 markdown 已在解析阶段由 MinerU 直接生成，跳过 Docling 规整步骤。")
+            return
         preparation = PageTextPreparation(
             use_serialized_tables=self.run_config.use_serialized_tables,
             serialized_tables_instead_of_markdown=False
@@ -326,15 +405,20 @@ class Pipeline:
         """
         signature = self._compute_input_signature()
         use_bm25 = self.run_config.use_bm25_db
-        stages_fresh = (
-            self._stage_is_fresh(signature, "markdown", self.paths.reports_markdown_path)
-            and self._stage_is_fresh(signature, "chunked", self.paths.documents_dir)
-            and self._stage_is_fresh(signature, "vectorized", self.paths.vector_db_dir)
-            and self._stage_is_fresh(signature, "vectorized", self.paths.company_documents_dir)
-            and (not use_bm25 or self._stage_is_fresh(signature, "bm25", self.paths.bm25_db_path))
+        products_ok = (
+            self._has_files(self.paths.reports_markdown_path)
+            and self._has_files(self.paths.documents_dir)
+            and self._has_files(self.paths.vector_db_dir)
+            and self._has_files(self.paths.company_documents_dir)
+            and (not use_bm25 or self._has_files(self.paths.bm25_db_path))
         )
-        if not force and stages_fresh:
-            print("输入数据无更新，且建库产物均已存在，跳过建库流程（force=True 可强制重建）。")
+        if not force and products_ok:
+            state = self._load_state()
+            if state.get("input_signature") and state.get("input_signature") != signature:
+                print("检测到输入（PDF/subset.csv）有变化，但建库产物已全部存在 → 按「存在即跳过」策略不重建；"
+                      "如需用新 PDF 重建，请加 --force。")
+            else:
+                print("建库产物均已存在，跳过建库流程（--force 可强制重建）。")
             return
 
         print("开始处理报告流程...")
@@ -351,7 +435,7 @@ class Pipeline:
         stage_updates = {"markdown": True, "chunked": True, "vectorized": True}
         if use_bm25:
             print("步骤3：创建 BM25 数据库...")
-            self.create_bm25_db()
+            self.create_bm25_db(use_generated_questions=self.run_config.use_doc2query)
             stage_updates["bm25"] = True
 
         self._update_state(signature, stage_updates)
@@ -378,11 +462,81 @@ class Pipeline:
                 return new_path
             counter += 1
 
-    def process_questions(self):
-        # 若启用 BM25 但 BM25 库尚未构建，则先自动构建（process-questions --config max 依赖它）
-        if self.run_config.use_bm25_db and not self._output_exists(self.paths.bm25_db_path):
-            print("检测到 use_bm25_db=True 但 BM25 库不存在，自动构建 BM25 数据库...")
-            self.create_bm25_db()
+    @staticmethod
+    def _has_files(path: Path) -> bool:
+        """目录存在且非空（用来判断某个建库产物是否已经生成）。"""
+        try:
+            return path.exists() and any(path.iterdir())
+        except OSError:
+            return False
+
+    def check_databases(self) -> Dict[str, bool]:
+        """启动时检测各建库产物是否齐全（只看存在性，不重算输入签名）。"""
+        targets = {
+            "chunked_reports": self.paths.documents_dir,
+            "vector_dbs": self.paths.vector_db_dir,
+            "company_documents": self.paths.company_documents_dir,
+        }
+        if self.run_config.use_bm25_db:
+            targets["bm25_dbs"] = self.paths.bm25_db_path
+        return {name: self._has_files(path) for name, path in targets.items()}
+
+    def _build_databases(self, only=None):
+        """按需（重）建数据库；only 指定要建的阶段，缺省为全部。"""
+        only = set(only or ["chunked_reports", "vector_dbs", "bm25_dbs"])
+        if "chunked_reports" in only:
+            print("步骤1：报告分块...")
+            self.chunk_reports()
+        if only & {"vector_dbs", "company_documents"}:
+            print("步骤2：创建向量数据库...")
+            self.create_vector_dbs()
+        if "bm25_dbs" in only and self.run_config.use_bm25_db:
+            print("步骤3：创建 BM25 数据库...")
+            self.create_bm25_db(use_generated_questions=self.run_config.use_doc2query)
+
+    def _bm25_is_stale(self) -> bool:
+        """BM25 库是否落后于当前分块（或根本不存在）。
+
+        BM25 倒排索引的条目数必须与 chunks 数量一一对应，否则
+        HybridRetriever 会拿旧索引里的下标去取新 chunks，报
+        `IndexError: list index out of range`（src/retrieval.py:78）。
+        典型触发场景：换了解析器（Docling → MinerU）导致 chunks 数量变化，
+        而 bm25_dbs 目录还在，旧的「库存在就跳过」判断会漏建。
+        """
+        bm25_dir = self.paths.bm25_db_path
+        chunk_dir = self.paths.documents_dir
+        pkl_files = list(bm25_dir.glob("*.pkl")) if bm25_dir.exists() else []
+        if not pkl_files:
+            return True
+        chunk_files = list(chunk_dir.glob("*.json")) if chunk_dir.exists() else []
+        if not chunk_files:
+            return False
+        newest_chunk = max(p.stat().st_mtime for p in chunk_files)
+        oldest_bm25 = min(p.stat().st_mtime for p in pkl_files)
+        return newest_chunk > oldest_bm25
+
+    def process_questions(self, force: bool = False):
+        """回答问题。启动时先检测数据库：已存在就不重建，force=True 才强制重建。"""
+        if force:
+            print("强制重建数据库（force=True）：分块 + 向量库" + (" + BM25" if self.run_config.use_bm25_db else "") + " ...")
+            self._build_databases()
+        else:
+            status = self.check_databases()
+            missing = [name for name, ok in status.items() if not ok]
+            if missing:
+                if not self._has_files(self.paths.reports_markdown_path):
+                    raise FileNotFoundError(
+                        f"缺少建库所需的 markdown（{self.paths.reports_markdown_path}），请先运行 parse-pdfs"
+                    )
+                print("数据库检测：缺少 " + "、".join(missing) + "，开始补齐...")
+                self._build_databases(only=missing)
+            else:
+                print("数据库检测通过：分块 / 向量库 / 父文档"
+                      + (" / BM25" if self.run_config.use_bm25_db else "") + " 均已存在，跳过重建（--force 可强制重建）。")
+                # 陈旧 BM25 索引会让 HybridRetriever 越界，必须自愈
+                if self.run_config.use_bm25_db and self._bm25_is_stale():
+                    print("检测到 BM25 库早于最新分块产物，重建 BM25 数据库...")
+                    self.create_bm25_db(use_generated_questions=self.run_config.use_doc2query)
 
         # 处理所有问题，生成答案文件
         processor = QuestionsProcessor(
@@ -400,7 +554,10 @@ class Pipeline:
             answering_model=self.run_config.answering_model,
             full_context=self.run_config.full_context,
             use_bm25_db=self.run_config.use_bm25_db,
-            bm25_db_dir=self.paths.bm25_db_path
+            bm25_db_dir=self.paths.bm25_db_path,
+            use_doc2query=self.run_config.use_doc2query,
+            use_dialogue_knowledge=self.run_config.use_dialogue_knowledge,
+            dialogue_knowledge_path=self.paths.dialogue_knowledge_path,
         )
         
         output_path = self._get_next_available_filename(self.paths.answers_file_path)
@@ -434,7 +591,10 @@ class Pipeline:
             answering_model=self.run_config.answering_model,
             full_context=self.run_config.full_context,
             use_bm25_db=self.run_config.use_bm25_db,
-            bm25_db_dir=self.paths.bm25_db_path
+            bm25_db_dir=self.paths.bm25_db_path,
+            use_doc2query=self.run_config.use_doc2query,
+            use_dialogue_knowledge=self.run_config.use_dialogue_knowledge,
+            dialogue_knowledge_path=self.paths.dialogue_knowledge_path,
         )
         t1 = time.time()
         print(f"[计时] QuestionsProcessor 初始化耗时: {t1-t0:.2f} 秒")
@@ -460,7 +620,7 @@ parent_document_retrieval_config = RunConfig(
     parallel_requests=20,
     submission_file=True,
     pipeline_details="Custom pdf parsing + vDB + Router + Parent Document Retrieval + SO CoT; llm = GPT-4o",
-    answering_model="qwen-turbo",
+    answering_model="qwen-plus",
     config_suffix="_pdr"
 )
 
@@ -472,9 +632,9 @@ max_config = RunConfig(
     use_bm25_db=True,
     parallel_requests=4,
     submission_file=True,
-    pipeline_details="Custom pdf parsing + vDB + BM25 hybrid + Router + Parent Document Retrieval + reranking + SO CoT; llm = qwen-turbo",
-    answering_model="qwen-turbo",
-    config_suffix="_qwen_turbo"
+    pipeline_details="Custom pdf parsing + vDB + BM25 hybrid + Router + Parent Document Retrieval + reranking + SO CoT; llm = qwen-plus",
+    answering_model="qwen-plus",
+    config_suffix="_qwen_plus"
 )
 
 

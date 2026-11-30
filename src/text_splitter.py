@@ -177,6 +177,24 @@ class TextSplitter():
             i += chunk_size - chunk_overlap
         return chunks
 
+    def split_markdown_pages(self, md_path: Path) -> List[Dict]:
+        """把 markdown 按 '# Page N' 标记聚合成「整页文本」，供父文档检索（PDR）使用。
+
+        返回 [{'page': N, 'text': 该页正文}]；整份文件没有页码标记时返回空列表
+        （此时 PDR 会安全退化为返回小块，不会报错）。
+        """
+        with open(md_path, 'r', encoding='utf-8') as f:
+            lines = f.readlines()
+        page_of_line = self._build_page_line_map(lines)
+        if not page_of_line:
+            return []
+        grouped: Dict[int, List[str]] = {}
+        for line, page in zip(lines, page_of_line):
+            if re.match(r'^#\s*Page\s+\d+', line.strip()):
+                continue  # 页码标记本身不算正文
+            grouped.setdefault(page, []).append(line)
+        return [{"page": page, "text": ''.join(grouped[page])} for page in sorted(grouped)]
+
     def split_markdown_reports(self, all_md_dir: Path, output_dir: Path, chunk_size: int = 30, chunk_overlap: int = 5, subset_csv: Path = None):
         """
         批量处理目录下所有 markdown 文件，分块并输出为 json 文件到目标目录。
@@ -222,7 +240,13 @@ class TextSplitter():
             sha1 = file2sha1.get(file_no_ext, "")
             # metainfo 只保留 sha1、company_name、file_name 字段
             metainfo = {"sha1": sha1, "company_name": company_name, "file_name": md_path.name}
+            # 整页文本（父文档检索用），带上来源 sha1/file_name 以免多份报告页码串号
+            pages = [
+                {**page, "sha1": sha1, "file_name": md_path.name}
+                for page in self.split_markdown_pages(md_path)
+                if page["text"].strip()
+            ]
             with open(output_json_path, 'w', encoding='utf-8') as f:
-                json.dump({"metainfo": metainfo, "content": {"chunks": chunks}}, f, ensure_ascii=False, indent=2)
+                json.dump({"metainfo": metainfo, "content": {"chunks": chunks, "pages": pages}}, f, ensure_ascii=False, indent=2)
             print(f"已处理: {md_path.name} -> {output_json_path.name}")
         print(f"共分割 {len(all_md_paths)} 个 markdown 文件")

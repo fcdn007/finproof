@@ -675,11 +675,11 @@ class BaseDashscopeProcessor:
     def __init__(self):
         # 从环境变量读取API-KEY
         dashscope.api_key = os.getenv("DASHSCOPE_API_KEY")
-        self.default_model = 'qwen-turbo'
+        self.default_model = 'qwen-plus'
 
     def send_message(
         self,
-        model="qwen-turbo",
+        model="qwen-plus",
         temperature=0.1,
         seed=None,  # 兼容参数，暂不使用
         system_content='You are a helpful assistant.',

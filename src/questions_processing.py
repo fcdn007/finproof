@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 from src.retrieval import VectorRetriever, HybridRetriever
 from src.api_requests import APIProcessor
+from src.dialogue_distillation import DialogueKnowledgeStore
 from tqdm import tqdm
 import pandas as pd
 import threading
@@ -25,16 +26,24 @@ class QuestionsProcessor:
         top_n_retrieval: int = 10,
         parallel_requests: int = 10,
         api_provider: str = "dashscope", # openai
-        answering_model: str = "qwen-turbo", # gpt-4o-2024-08-06
+        answering_model: str = "qwen-plus", # gpt-4o-2024-08-06
         full_context: bool = False,
         use_bm25_db: bool = False,
-        bm25_db_dir: Optional[Union[str, Path]] = None
+        bm25_db_dir: Optional[Union[str, Path]] = None,
+        use_doc2query: bool = False,
+        use_dialogue_knowledge: bool = False,
+        dialogue_knowledge_path: Optional[Union[str, Path]] = None,
     ):
         # 初始化问题处理器，配置检索、模型、并发等参数
         self.questions = self._load_questions(questions_file_path)
         self.documents_dir = Path(documents_dir)
         self.vector_db_dir = Path(vector_db_dir)
         self.subset_path = Path(subset_path) if subset_path else None
+        # 对话知识沉淀：开启后把历史问答里沉淀的知识拼到 rag_context 前面
+        self.dialogue_knowledge_store = (
+            DialogueKnowledgeStore(dialogue_knowledge_path)
+            if use_dialogue_knowledge and dialogue_knowledge_path else None
+        )
         
         self.new_challenge_pipeline = new_challenge_pipeline
         self.return_parent_pages = parent_document_retrieval
@@ -48,6 +57,7 @@ class QuestionsProcessor:
         self.full_context = full_context
         self.use_bm25_db = use_bm25_db
         self.bm25_db_dir = Path(bm25_db_dir) if bm25_db_dir else None
+        self.use_doc2query = use_doc2query
 
         self.answer_details = []
         self.detail_counter = 0
@@ -137,7 +147,8 @@ class QuestionsProcessor:
                 documents_dir=self.documents_dir,
                 bm25_db_dir=self.bm25_db_dir,
                 use_bm25_db=self.use_bm25_db,
-                llm_reranking=self.llm_reranking
+                llm_reranking=self.llm_reranking,
+                use_doc2query=self.use_doc2query,
             )
         else:
             retriever = VectorRetriever(
@@ -163,6 +174,11 @@ class QuestionsProcessor:
             raise ValueError("No relevant context found")
         t4 = time.time()
         rag_context = self._format_retrieval_results(retrieval_results)
+        if self.dialogue_knowledge_store is not None:
+            knowledge_block = self.dialogue_knowledge_store.build_context(question)
+            if knowledge_block:
+                rag_context = f"{knowledge_block}\n\n{rag_context}"
+                print(f"[对话知识] 注入历史知识 {len(knowledge_block)} 字符")
         t5 = time.time()
         print(f"[计时] [get_answer_for_company] 构建rag_context耗时: {t5-t4:.2f} 秒")
         answer_dict = self.openai_processor.get_answer_from_rag_context(

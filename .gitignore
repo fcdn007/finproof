@@ -181,3 +181,9 @@ dummy_report.json
 parsed_pdfs/
 # MinerU 云端解析产物（pdf_mineru.py 下载的 task_id.zip + 解压目录）
 data/stock_data/mineru_outputs/
+
+# 旧解析结果备份（如 .backup_03_markdown_docling）
+.backup_*/
+
+# 外部参考实现（仅本地对照，不随仓库分发）
+reference/

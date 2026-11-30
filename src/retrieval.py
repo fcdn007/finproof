@@ -1,6 +1,6 @@
 import json
 import logging
-from typing import List, Tuple, Dict, Union
+from typing import List, Tuple, Dict, Optional, Union
 from rank_bm25 import BM25Okapi
 from src.tokenization import tokenize_for_bm25
 import pickle
@@ -16,6 +16,28 @@ import pandas as pd
 import time
 
 _log = logging.getLogger(__name__)
+
+
+def find_parent_page(pages: List[Dict], chunk: Dict) -> Optional[Dict]:
+    """在整页文本里找 chunk 所属的那一页（父文档检索 PDR 用）。
+
+    必须同时匹配 sha1：同一家公司有多份报告，每份都从第 1 页开始，
+    只按页码匹配会取到别的报告的同一页。
+    """
+    if not pages:
+        return None
+    target_page = chunk.get("page")
+    target_sha1 = chunk.get("sha1")
+    fallback = None
+    for page in pages:
+        if page.get("page") != target_page:
+            continue
+        page_sha1 = page.get("sha1")
+        if not target_sha1 or not page_sha1 or page_sha1 == target_sha1:
+            return page
+        if fallback is None:
+            fallback = page
+    return fallback
 
 
 def chunk_location(chunk: Dict) -> Dict:
@@ -34,10 +56,16 @@ def chunk_location(chunk: Dict) -> Dict:
 
 
 class BM25Retriever:
-    def __init__(self, bm25_db_dir: Path, documents_dir: Path):
+    def __init__(self, bm25_db_dir: Path, documents_dir: Path, index_variant: str = "content"):
         # 初始化BM25检索器，指定BM25索引和文档目录
         self.bm25_db_dir = bm25_db_dir
         self.documents_dir = documents_dir
+        # content：只用原文建的索引；augmented：Doc2Query「原文 + 生成问题」建的增强索引
+        self.index_variant = index_variant
+
+    def _index_path(self, company: str) -> Path:
+        suffix = "_aug" if self.index_variant == "augmented" else ""
+        return self.bm25_db_dir / f"{company}{suffix}.pkl"
         
     def _find_matching_reports(self, company_name: str) -> List[dict]:
         # 返回 company_name 匹配的合并文档（一家公司一个库，通常只有一份）
@@ -60,9 +88,9 @@ class BM25Retriever:
         seen_pages = set()
         for document in documents:
             company = document["metainfo"]["company_name"]
-            bm25_path = self.bm25_db_dir / f"{company}.pkl"
+            bm25_path = self._index_path(company)
             if not bm25_path.exists():
-                _log.warning(f"No BM25 index found for company ({company}), skip")
+                _log.warning(f"No BM25 index found for company ({company}, variant={self.index_variant}), skip")
                 continue
             with open(bm25_path, 'rb') as f:
                 bm25_index = pickle.load(f)
@@ -71,6 +99,13 @@ class BM25Retriever:
             # markdown 分块产物只有 content.chunks（无 content.pages），这里与 VectorRetriever 保持一致做容错
             pages = document["content"].get("pages", [])
             scores = bm25_index.get_scores(tokenized_query)
+            # 索引条目数必须与 chunks 对齐，否则下面 chunks[index] 会越界（旧 BM25 库 + 新分块的典型症状）
+            if len(scores) != len(chunks):
+                raise RuntimeError(
+                    f"BM25 索引与分块数量不一致（索引 {len(scores)} 条 / 当前分块 {len(chunks)} 条），"
+                    f"公司 {company} 的 BM25 库已过期，请重建后再试"
+                    f"（删除 {bm25_path} 后重跑 process-reports 或 process-questions）"
+                )
             actual_top_n = min(top_n, len(scores))
             top_indices = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[:actual_top_n]
             for index in top_indices:
@@ -78,14 +113,18 @@ class BM25Retriever:
                 chunk = chunks[index]
                 parent_page = None
                 if pages:
-                    parent_page = next((page for page in pages if page["page"] == chunk.get("page")), None)
+                    parent_page = find_parent_page(pages, chunk)
                 if return_parent_pages and parent_page:
-                    if parent_page["page"] not in seen_pages:
-                        seen_pages.add(parent_page["page"])
+                    # 同一公司有多份报告，每份都从第 1 页开始，去重与来源标注都必须带上 sha1
+                    page_key = (parent_page.get("sha1") or chunk.get("sha1", ""), parent_page["page"])
+                    if page_key not in seen_pages:
+                        seen_pages.add(page_key)
                         result = {
                             "distance": score,
                             "page": parent_page["page"],
-                            "text": parent_page["text"]
+                            "text": parent_page["text"],
+                            "sha1": parent_page.get("sha1") or chunk.get("sha1", ""),
+                            "file_name": parent_page.get("file_name") or chunk.get("file_name", ""),
                         }
                         all_results.append(result)
                 else:
@@ -251,14 +290,17 @@ class VectorRetriever:
                 chunk = chunks[index]
                 parent_page = None
                 if pages:
-                    parent_page = next((page for page in pages if page["page"] == chunk.get("page")), None)
+                    parent_page = find_parent_page(pages, chunk)
                 if return_parent_pages and parent_page:
-                    if parent_page["page"] not in seen_pages:
-                        seen_pages.add(parent_page["page"])
+                    page_key = (parent_page.get("sha1") or chunk.get("sha1", ""), parent_page["page"])
+                    if page_key not in seen_pages:
+                        seen_pages.add(page_key)
                         result = {
                             "distance": distance,
                             "page": parent_page["page"],
-                            "text": parent_page["text"]
+                            "text": parent_page["text"],
+                            "sha1": parent_page.get("sha1") or chunk.get("sha1", ""),
+                            "file_name": parent_page.get("file_name") or chunk.get("file_name", ""),
                         }
                         all_results.append(result)
                 else:
@@ -315,15 +357,20 @@ class HybridRetriever:
         bm25_db_dir: Path = None,
         use_bm25_db: bool = False,
         llm_reranking: bool = True,
+        use_doc2query: bool = False,
     ):
         # 混合检索器：向量检索（可选 +BM25 检索融合）+ 可选 LLM 重排
         self.vector_retriever = VectorRetriever(vector_db_dir, documents_dir)
         self.use_bm25_db = use_bm25_db
         self.llm_reranking = llm_reranking
+        self.use_doc2query = use_doc2query
         if use_bm25_db:
             if bm25_db_dir is None:
                 raise ValueError("use_bm25_db=True 时必须提供 bm25_db_dir")
-            self.bm25_retriever = BM25Retriever(bm25_db_dir, documents_dir)
+            self.bm25_retriever = BM25Retriever(
+                bm25_db_dir, documents_dir,
+                index_variant="augmented" if use_doc2query else "content",
+            )
         self.reranker = LLMReranker() if llm_reranking else None
 
     @staticmethod
@@ -361,6 +408,7 @@ class HybridRetriever:
         company_name: str, 
         query: str, 
         llm_reranking_sample_size: int = 28,
+        recall_expansion: int = 2,
         documents_batch_size: int = 10,
         top_n: int = 6,
         llm_weight: float = 0.7,
@@ -372,7 +420,9 @@ class HybridRetriever:
         参数：
             company_name: 需要检索的公司名称
             query: 检索查询语句
-            llm_reranking_sample_size: 首轮向量检索返回的候选数量
+            llm_reranking_sample_size: 进入 LLM 重排的候选池大小（融合后再截断到这个数）
+            recall_expansion: 召回放大倍数。向量/BM25 各自先取 sample_size*倍数 的候选再 RRF 融合，
+                否则重排池只是各链路 top-N 的交集，排在 N 之后的候选永远没有翻盘机会
             documents_batch_size: 每次送入LLM重排的文档数
             top_n: 最终返回的重排结果数量
             llm_weight: LLM分数权重（0-1）
@@ -382,12 +432,15 @@ class HybridRetriever:
             经过重排的文档字典列表，包含分数
         """
         t0 = time.time()
+        # 召回放大：两条链路各自多取一些候选，融合后再截断到重排池大小，
+        # 这样只在某一路召回里排到 N 名之后的块也有机会进入重排。
+        recall_n = max(llm_reranking_sample_size, llm_reranking_sample_size * max(1, recall_expansion))
         # 首先用向量检索器获取初步结果
-        print("[计时] [HybridRetriever] 开始向量检索 ...")
+        print(f"[计时] [HybridRetriever] 开始向量检索（召回放大 x{max(1, recall_expansion)}，取 {recall_n} 条）...")
         vector_results = self.vector_retriever.retrieve_by_company_name(
             company_name=company_name,
             query=query,
-            top_n=llm_reranking_sample_size,
+            top_n=recall_n,
             return_parent_pages=return_parent_pages
         )
         t1 = time.time()
@@ -399,7 +452,7 @@ class HybridRetriever:
             bm25_results = self.bm25_retriever.retrieve_by_company_name(
                 company_name=company_name,
                 query=query,
-                top_n=llm_reranking_sample_size,
+                top_n=recall_n,
                 return_parent_pages=return_parent_pages
             )
             t2 = time.time()
@@ -407,7 +460,7 @@ class HybridRetriever:
             candidates = self._rrf_fuse(vector_results, bm25_results, top_n=llm_reranking_sample_size)
             print(f"[计时] [HybridRetriever] RRF融合后候选数: {len(candidates)}")
         else:
-            candidates = vector_results
+            candidates = vector_results[:llm_reranking_sample_size]
 
         # 可选：LLM 重排
         if not self.llm_reranking:

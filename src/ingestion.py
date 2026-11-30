@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 from rank_bm25 import BM25Okapi
 from src.tokenization import tokenize_for_bm25
+from src.doc2query import build_augmented_text
 import faiss
 import numpy as np
 from tenacity import retry, wait_fixed, stop_after_attempt
@@ -57,6 +58,31 @@ def _merge_company_chunks(reports: List[dict]) -> List[dict]:
                 "page": chunk.get("page"),
                 "lines": chunk.get("lines"),
                 "text": text,
+                # Doc2Query 生成的提问要跟着分块走，否则增强索引拿不到
+                "generated_questions": chunk.get("generated_questions") or [],
+            })
+    return merged
+
+
+def _merge_company_pages(reports: List[dict]) -> List[dict]:
+    """把一家公司所有报告的整页文本合并（父文档检索 PDR 用）。
+
+    每页带上来源 sha1/file_name：多份报告都有「第 3 页」，只按页码匹配会串号。
+    """
+    merged = []
+    for report in reports:
+        metainfo = report.get("metainfo", {})
+        sha1 = metainfo.get("sha1", "")
+        file_name = metainfo.get("file_name", "")
+        for page in report.get("content", {}).get("pages", []):
+            text = page.get("text", "")
+            if not text.strip():
+                continue
+            merged.append({
+                "sha1": sha1,
+                "file_name": file_name,
+                "page": page.get("page"),
+                "text": text,
             })
     return merged
 
@@ -71,10 +97,13 @@ class BM25Ingestor:
         tokenized_chunks = [tokenize_for_bm25(chunk) for chunk in chunks]
         return BM25Okapi(tokenized_chunks)
     
-    def process_reports(self, all_reports_dir: Path, output_dir: Path):
+    def process_reports(self, all_reports_dir: Path, output_dir: Path, use_generated_questions: bool = False):
         """
         批量处理所有报告：按 company_name 分组，把一家公司的所有报告分块
         合并后生成一个 BM25 索引（一家公司一个库）。
+
+        `use_generated_questions=True` 时改用 Doc2Query 增强索引：每个文档是
+        「原文 + 生成的问题」，文档数仍与 chunk 数严格 1:1，索引落盘为 `{公司}_aug.pkl`。
         """
         output_dir.mkdir(parents=True, exist_ok=True)
         reports = _load_reports(all_reports_dir)
@@ -82,9 +111,13 @@ class BM25Ingestor:
 
         for company, company_reports in tqdm(grouped.items(), desc="Processing companies for BM25"):
             merged_chunks = _merge_company_chunks(company_reports)
-            text_chunks = [chunk["text"] for chunk in merged_chunks]
+            if use_generated_questions:
+                text_chunks = [build_augmented_text(chunk) for chunk in merged_chunks]
+            else:
+                text_chunks = [chunk["text"] for chunk in merged_chunks]
             bm25_index = self.create_bm25_index(text_chunks)
-            output_file = output_dir / f"{company}.pkl"
+            suffix = "_aug" if use_generated_questions else ""
+            output_file = output_dir / f"{company}{suffix}.pkl"
             with open(output_file, 'wb') as f:
                 pickle.dump(bm25_index, f)
 
@@ -160,13 +193,14 @@ class VectorDBIngestor:
 
         for company, company_reports in tqdm(grouped.items(), desc="Processing companies for FAISS"):
             merged_chunks = _merge_company_chunks(company_reports)
+            merged_pages = _merge_company_pages(company_reports)
 
             # 写合并后的公司文档（检索时用它把 faiss index 映射回 chunk 及来源 sha1）
             if company_docs_dir is not None:
                 company_docs_dir.mkdir(parents=True, exist_ok=True)
                 company_doc = {
                     "metainfo": {"company_name": company},
-                    "content": {"chunks": merged_chunks},
+                    "content": {"chunks": merged_chunks, "pages": merged_pages},
                 }
                 doc_path = company_docs_dir / f"{company}.json"
                 with open(doc_path, 'w', encoding='utf-8') as f:

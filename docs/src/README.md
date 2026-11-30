@@ -1,0 +1,157 @@
+# `src/` 模块文档索引
+
+> 面向：第一次接触本仓库、或要改动 `src/` 下某个模块的开发者。
+> 覆盖：`src/` 下全部 20 个 Python 文件（合计 7406 行），每个模块一份独立分析文档。
+> 最后更新：2026-11-30（新增 `versioning.py` 文档；此前补入 `doc2query.py` / `health_check.py` / `dialogue_distillation.py` / `llm_utils.py` 四份，并补 Doc2Query 双索引说明）
+
+本目录是「一个脚本一个 md」的产物：每份文档只讲一个模块，骨架统一为
+**§0 一句话定位（含 ASCII 数据流图）→ §1 模块职责 → §2 关键类与函数详解 → §3 数据流 → §4 依赖与配置 → §5 调用关系 → §6 注意事项 / 坑 → §7 最小使用示例**。
+更宏观的一体化视角请见上级目录的 [`../pipeline_analysis_report.md`](../pipeline_analysis_report.md)（全流水线报告）与 [`../src_modules_overview.md`](../src_modules_overview.md)（模块总览）。
+
+## 模块清单
+
+| 模块 | 行数 | 一句话定位 | 文档 |
+|---|---|---|---|
+| `src/__init__.py` | 0 | 空包标记，使 `from src.xxx import yyy` 成立 | [__init__.md](__init__.md) |
+| `src/pipeline.py` | 667 | 总编排：`PipelineConfig` 路径派生 + 增量状态机 + 各阶段方法 | [pipeline.md](pipeline.md) |
+| `src/pdf_parsing.py` | 559 | 解析路径 A：Docling 本地解析 PDF → 结构化 JSON | [pdf_parsing.md](pdf_parsing.md) |
+| `src/pdf_mineru.py` | 385 | 解析路径 B：MinerU 云端解析（本地 PDF 直传，无 OSS） | [pdf_mineru.md](pdf_mineru.md) |
+| `src/parsed_reports_merging.py` | 435 | 把 `01_parsed_reports/*.json` 规整成 markdown | [parsed_reports_merging.md](parsed_reports_merging.md) |
+| `src/tables_serialization.py` | 338 | 用 `gpt-4o-mini` 把表格序列化为自然语言 | [tables_serialization.md](tables_serialization.md) |
+| `src/text_splitter.py` | 252 | 把 markdown 切成带页号的 chunk（tiktoken 计数） | [text_splitter.md](text_splitter.md) |
+| `src/tokenization.py` | 36 | BM25 中文友好分词（CJK 重叠二元组），索引/查询共用 | [tokenization.md](tokenization.md) |
+| `src/llm_utils.py` | 123 | 公共底座：dashscope `chat()` 封装 + `extract_json_object()` JSON 解析 | [llm_utils.md](llm_utils.md) |
+| `src/doc2query.py` | 191 | 为每个 chunk 生成投资者问题，写回 `generated_questions` 供增强 BM25 索引 | [doc2query.md](doc2query.md) |
+| `src/ingestion.py` | 214 | 建公司级两类索引：FAISS 向量库 + BM25 库（content / Doc2Query 增强） | [ingestion.md](ingestion.md) |
+| `src/retrieval.py` | 480 | 三路检索：向量 / BM25（content 或 `_aug`）/ RRF 混合 | [retrieval.md](retrieval.md) |
+| `src/reranking.py` | 385 | 检索结果重排（LLM 打分 + distance 加权） | [reranking.md](reranking.md) |
+| `src/questions_processing.py` | 594 | 问答主循环：检索 → 生成 → 页码校验 → 落盘 | [questions_processing.md](questions_processing.md) |
+| `src/health_check.py` | 321 | 知识库健康度体检：缺失 / 过期 / 冲突三项 + 加权评分 | [health_check.md](health_check.md) |
+| `src/dialogue_distillation.py` | 296 | 对话知识沉淀：历史问答 → 可复用知识 → 回灌 `rag_context` | [dialogue_distillation.md](dialogue_distillation.md) |
+| `src/versioning.py` | 468 | 切片版本快照（分块 + 索引）与 A/B 对比（统计 + 检索差异） | [versioning.md](versioning.md) |
+| `src/api_requests.py` | 751 | OpenAI 同步 / 异步批量请求封装 | [api_requests.md](api_requests.md) |
+| `src/api_request_parallel_processor.py` | 398 | 异步请求并发处理器（限流 / 重试 / 断点续传） | [api_request_parallel_processor.md](api_request_parallel_processor.md) |
+| `src/prompts.py` | 508 | 所有 LLM 结构化输出 Schema 与提示词模板 | [prompts.md](prompts.md) |
+
+> 行数为 `wc -l` 口径。末行无换行符的模块：`src/__init__.py`（0 字节）、`src/ingestion.py`（`wc -l` 报 214，实际 215 行）、`src/questions_processing.py`（报 594，实际 595 行）、`src/api_request_parallel_processor.py`（报 398，实际 399 行），详见各自文档。
+
+## 建议阅读顺序（按数据流）
+
+```
+① PDF → JSON      pdf_parsing.py（路径 A） ／ pdf_mineru.py（路径 B）
+② JSON → markdown parsed_reports_merging.py
+③ markdown → 分块  text_splitter.py
+④ 表格序列化        tables_serialization.py
+⑤ 问题增强（可选）  doc2query.py  ←→  llm_utils.py（公共底座）
+⑥ 建索引           ingestion.py  ←→  tokenization.py（doc2query 在 ingestion/retrieval 之前）
+⑦ 检索             retrieval.py  →  reranking.py
+⑧ 问答             questions_processing.py  ←→  prompts.py（底层 LLM 调用经 llm_utils.py）
+⑨ 运维 / 增强（可选）health_check.py ／ dialogue_distillation.py  ／ versioning.py（切片版本 A/B）  ←→  llm_utils.py
+⑩ 底层网络         api_requests.py  ／  api_request_parallel_processor.py
+⑪ 全部串起来       pipeline.py（路径派生 + 增量状态机）→ main.py 的 10 个 CLI 命令
+```
+
+只想改一处时，先读 `pipeline.py` 找到该阶段入口（`run` / `process_parsed_reports` / `process_questions`），再读对应模块文档的 §2 与 §6。
+
+## 跨模块交叉验证过的重点问题
+
+以下问题在**多个模块的文档中被独立指出并相互印证**（行号均已核对），按影响面排序。它们是「文档的结论」而非改动清单，修与不修由需求决定。
+
+### A. 「LLM 重排」相关（**已修复主体问题**，剩余为调优项）
+
+| 位置 | 状态 | 说明 |
+|---|---|---|
+| `src/reranking.py` 的 `get_rank_for_single_block` / `get_rank_for_multiple_blocks` | ✅ 已修复 | dashscope 两条路径原先把 `relevance_score` 硬编码为 `0.0`，默认配置下 `combined_score = 0.3 * distance`，LLM 分数完全不参与排序。现在改用「带 JSON Schema 的提示词 + `extract_json_object()` 解析 + `fallback_score()` 兜底」，实测相关块 1.0、无关块 0.0 |
+| `src/reranking.py` 的 `rerank_documents` | ✅ 已修复 | `distance` 在 BM25 路径是未归一化原始分（13~17），与 `[0,1]` 的 LLM 分加权会压倒 LLM 项；现在先做 min-max 归一化再融合，融合分落在 `[0,1]` |
+| PDR 整页结果的来源字段 | ✅ 已修复 | 整页分支（BM25 / 向量两条）原来只返回 `{distance, page, text}`，现在补 `sha1` / `file_name`；`seen_pages` 去重键也从「页码」改为「`(sha1, page)`」，避免同一公司多份报告的第 1 页互相覆盖 |
+| 重排候选池 | ✅ 已修复 | 原来两路召回各取 `llm_reranking_sample_size` 条、融合后又截断到同一个数，候选池就是「两路 top-N 的交集」。现新增 `recall_expansion=2`：各取 `2N` 条再融合，仍截断到 `N` 送去重排，LLM 调用次数不变 |
+| 兜底分数 | ✅ 已修复 | 模型不吐 JSON 时原来整批判 0 分（等于直接排到最后）。现在返回 `None`，由 `rerank_documents` 退回归一化向量分，并打 `rerank_fallback: True` 标记 + 告警 |
+| `src/retrieval.py:343` | ⚠️ 仍在 | `retrieve_all` 把每条结果的 `"distance"` 硬编码为 `0.5`；归一化时 span=0 会统一取 1.0，对排序无影响但语义仍误导 |
+
+### B. 父页 / 全文检索分支（**主体已修复**，仅剩 `retrieve_all` 的健壮性）
+
+| 位置 | 状态 | 说明 |
+|---|---|---|
+| `company_documents` 缺 `pages` | ✅ 已修复 | 原先合并文档只写 `content.chunks`，`pages` 一直是空的 → PDR 形同虚设。现在 `src/text_splitter.py` 的 `split_markdown_pages()` + `src/ingestion.py` 的 `_merge_company_pages()` 会写入整页文本，实测 290 页、唯一 `(sha1,page)` 组合 290 |
+| `src/retrieval.py` 的父页匹配 | ✅ 已修复 | 新增 `find_parent_page()`，按 `(sha1, page)` 匹配（原来只比页码，同一公司多份报告会串号） |
+| 整页结果缺 `sha1`/`file_name` | ✅ 已修复 | 两条 PDR 分支现在都带来源字段，`references[*].pdf_sha1` 不再恒为空（实测 5 题全部非空） |
+| `retrieve_all` 的 `["pages"]` | ⚠️ 仍在 | 直接 `document["content"]["pages"]`（无默认值），旧产物（没有 pages 字段）会 `KeyError`；`full_context=True` 时才会走到 |
+
+### C. 表格序列化会静默丢表、且不可重复运行
+
+| 位置 | 问题 |
+|---|---|
+| `src/tables_serialization.py:206` | `zip(table_indices, results)` 在 `results` 变短（`src/api_requests.py:628–630` 解析失败会 `continue`）时静默截断，末尾若干表格的 `serialized` 永不写入 |
+| `src/tables_serialization.py:246–247` | 直接以 `'w'` 覆盖 `01_parsed_reports/*.json`：无备份、无幂等保护 → 中断留下半截 JSON，重复运行重复计费 |
+| `src/tables_serialization.py:66–70`、`src/tables_serialization.py:87–88` | `current_table_position` 为 `-1` 时 `context_before = page_content[0:-1]`，整页被塞进提示词 |
+
+### D. 分块层的「死代码闭环」
+
+| 位置 | 问题 |
+|---|---|
+| `src/text_splitter.py:94–130` | `split_all_reports` 全仓零调用者，连带 `_split_report`(37–67)、`_get_serialized_tables_by_page`(12–35)、`_split_page`(76–91) 全不可达 → 类注释 `src/text_splitter.py:10` 宣称的「按页分块、表格插入、token 统计」实际都不生效；活路径 `split_markdown_reports`(180) 按**行**切、不插表格 |
+| `src/text_splitter.py:177` | `i += chunk_size - chunk_overlap`，当 `chunk_overlap >= chunk_size` 时死循环（无参数校验） |
+| `src/text_splitter.py:171` | 原文无 `# Page N` 标记时 `page` 字段回落为 **markdown 行号**，字段名却叫 `page` → 评测页码错乱 |
+| `src/text_splitter.py:204` | `if 'sha1' in row` 依赖 `iterrows()` 的 Series index；语义脆弱，应写 `'sha1' in df.columns` |
+
+### E. 建库 / 状态机的静默失败
+
+| 位置 | 问题 |
+|---|---|
+| `src/ingestion.py:53–54` + `src/ingestion.py:98` | 某公司全为空白 chunk 时 `text_chunks=[]` → `BM25Okapi([])` 在 `rank_bm25.py:101` 抛 `ZeroDivisionError`（已实测），本模块无捕获 |
+| `src/ingestion.py:133` | `model="text-embedding-v1"` 参数从未被使用，实际写死 `src/ingestion.py:158` 的枚举 → 换模型无效 |
+| `src/ingestion.py:181` | 注释称「内积（余弦距离）」，但 `faiss.IndexFlatIP` 未做 L2 归一化 |
+| `src/ingestion.py:114–120` + `src/retrieval.py:66–68` | **BM25 有 content / augmented 两套索引**（`{公司}.pkl` 与 `{公司}_aug.pkl`）：使用 `--doc2query` 时必须先跑 `doc2query` 命令再跑 `build-bm25 --doc2query`，否则会因为找不到 `_aug.pkl` 报错（读侧只 warning 后跳过，最终表现为 `No relevant context found`） |
+| `src/pipeline.py:393–395` | 补建 BM25 后不调 `_update_state`，`stages` 里永远没有 `bm25` 键；而 `src/pipeline.py:344` 凭该键判新鲜 → `process_reports --config max` 每次都重建 BM25 |
+| `src/pipeline.py:71` | 默认参数 `run_config=RunConfig()` 在导入期求值，被所有未显式传参的实例**共享**（配合 `src/pipeline.py:458/461/478/491` 的模块级单例预设，原地修改会串味） |
+| `src/pipeline.py:161` vs `src/parsed_reports_merging.py:433` | 两个产出方写同一目录 `03_reports_markdown`，但命名规则不同（`{pdf_stem}.md` vs `{sha1_name}.md`），且前者不更新状态 |
+
+### F. 问答层的并发与计数
+
+| 位置 | 问题 |
+|---|---|
+| `src/questions_processing.py:176`／`:541` 写、`:235` 读 | `self.response_data` 是跨线程共享的单槽 → `parallel_requests > 1` 时 `answer_details[i].response_data` 会串入别题的原始响应 |
+| `src/questions_processing.py:505` | `process_comparative_question` 的 `schema` 形参被忽略，子问题硬编码 `schema="number"` |
+| `src/questions_processing.py:113–123` | LLM 返回空引用时凭空补足 `min_pages=2` 页，与 `src/prompts.py:364`「比较题要求空列表」冲突 |
+| `src/questions_processing.py:249–251` | `total_questions == 0` 时 `print_stats=True` 触发 `ZeroDivisionError` |
+| `src/questions_processing.py:456–458` + `src/pipeline.py:423` | `submission_file=False` 时不生成提交文件，`Pipeline` 仍打印 "Answers saved to ..." |
+
+### G. MinerU 客户端（`src/pdf_mineru.py`，本轮刚去 OSS 重写）
+
+| 位置 | 问题 |
+|---|---|
+| `src/pdf_mineru.py:32` vs `:216` | 注释写「≤600 页 / ≤200MB」，但只校验页数，无文件大小校验 |
+| `src/pdf_mineru.py:222–223` | `shutil.rmtree(tmp_dir)` 假定 `tmp_dir` 非 `None`；仅因 `:220` 未拆分时 `upload_paths=[pdf_path]` 才不炸，把 `MAX_FILES_PER_BATCH` 调小即 `TypeError` |
+| `src/pdf_mineru.py:149` | 完成判定用 `len(done) >= expected_count`，而非「本批 `data_id` 全部 done」 |
+| `src/pdf_mineru.py:197–199` | 归位回退是**全量替换**而非填补空缺，MinerU 改名即静默丢片 |
+| `src/pdf_mineru.py:237–238` | 只校验 `full_zip_url` 非空，**不校验 `state`** |
+| `src/pdf_mineru.py:172–173` | `extractall` 无 zip-slip 防护 |
+| `src/pdf_mineru.py:29` | `api_key` 在模块导入时求值，key 轮换不生效；`src/pdf_mineru.py:46` 的 `MINERU_OUTPUT_DIR` 硬编码，不跟随 `PipelineConfig.root_path` |
+
+### H. 死代码与死参数（清理收益，非缺陷）
+
+- `src/reranking.py:10–35`：`JinaReranker` 全仓零调用点（唯一导入点是 `src/retrieval.py:13` 的 `LLMReranker`）；删除可一并去掉 `requests` 依赖与 `JINA_API_KEY`。
+- `src/retrieval.py:250`：`VectorRetriever.get_strings_cosine_similarity` 无调用点。
+- `src/tables_serialization.py:151`（`serialize_tables`，与 `src/pipeline.py:199` 的同类同名方法无关）与 `:108`（`_send_serialization_request`）无调用点；`:35/:37` 的 `preserve_temp_files` 为死参数；`:132–134` 的 token 统计为死代码。
+- `src/pipeline.py:57`：`RunConfig.use_vector_dbs` 只有定义行，无任何读取点。
+- `src/retrieval.py:14/15/3`：`hashlib`、`pandas`、`Union` 未使用；`src/ingestion.py:7/9/10`：`hashlib`、`load_dotenv`、`OpenAI` 未使用。
+- `src/text_splitter.py`：`include_serialized_tables` 参数在当前源码中**已无痕迹**（全仓 grep 零命中，仅残留于 [`../pipeline_analysis_report.md`](../pipeline_analysis_report.md) 第 206 行）。
+- `src/__init__.py` 为 0 字节，`src/questions_processing.py:53` 的 `detail_counter` 定义后无读取点。
+
+### I. 切片版本对比（`src/versioning.py`）
+
+| 位置 | 问题 |
+|---|---|
+| `src/versioning.py:66` | 内容重叠用字符 3-gram Jaccard——**不能换回「分块文本 sha1 集合」**：不同 `chunk_size` 切出的块文本永不相等，早期版本因此恒报 0.00% |
+| `src/versioning.py:117–120` | `chunk_overlap >= chunk_size` 会让 `TextSplitter.split_markdown_file` 的步长变 0 而**死循环**，已在入口用 `ValueError` 挡住 |
+| `src/versioning.py:218` | `company_documents` 必须先于 BM25 构建：`BM25Retriever` 的索引条目数要与合并后 chunk 数严格相等，否则 `src/retrieval.py:73` 抛 `RuntimeError` |
+| `src/versioning.py:324` | 只报「重叠度 / Top-1 同页率 / 上下文长度」，**不报准确率**——`questions.json` 无 gold chunk 标注 |
+| 版本目录 | 整体位于 `data/stock_data/databases/versions/`，被 `.gitignore` 忽略；每个版本约 5 MB，长期实验需手动清理 |
+
+## 文档维护约定
+
+1. 每份文档只描述**一个**模块，标题固定 `# <模块名>.py 分析报告`，紧随三行 `>` blockquote（面向 / 覆盖 / 最后更新）。
+2. **行号必须真实**：改动源码后请同步更新受影响小节的行号，区间用 `123–145`、单点用 `src/模块名.py:123`。
+3. §6「注意事项 / 坑」记录的是**源码与注释不符**或**已核实的疑似缺陷**，请注明行号与触发条件；不要写成待办清单。
+4. 新增模块时按同一骨架补一份文档，并在上面的「模块清单」表中加一行。
+5. `reference/CASE-知识库处理/` 是本地对照用的外部参考实现，已列入 `.gitignore`、不随仓库分发；文档中出现的该路径只作设计来源说明。
