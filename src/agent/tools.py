@@ -144,19 +144,18 @@ class ToolBox:
 
     def knowledge_health(self, max_chunks: int = 20) -> str:
         from knowledge.health import KnowledgeBaseHealthChecker, load_chunks
-        from datetime import datetime
 
-        chunks = load_chunks(Path(self.pipeline.paths.chunked_reports_path))[: int(max_chunks)]
-        report = KnowledgeBaseHealthChecker().generate_health_report(chunks, test_queries=None)
+        chunks = load_chunks(Path(self.pipeline.paths.documents_dir))[: max(1, int(max_chunks))]
+        report = KnowledgeBaseHealthChecker().generate_health_report(chunks, queries=None)
         return _dump(
             {
-                "overall": report.get("overall_health"),
-                "level": report.get("health_level"),
-                "coverage": report.get("coverage_score"),
-                "freshness": report.get("freshness_score"),
-                "consistency": report.get("consistency_score"),
+                "overall_health_score": report.get("overall_health_score"),
+                "health_level": report.get("health_level"),
+                "coverage_score": report.get("missing_knowledge", {}).get("coverage_score"),
+                "freshness_score": report.get("outdated_knowledge", {}).get("freshness_score"),
+                "consistency_score": report.get("conflicting_knowledge", {}).get("consistency_score"),
+                "recommendations": report.get("recommendations"),
                 "sample_note": f"仅抽样 {len(chunks)} 个分块，非全库体检",
-                "generated_at": report.get("generated_at") or datetime.now().isoformat(timespec="seconds"),
             }
         )
 
@@ -177,7 +176,7 @@ class ToolBox:
             ToolSpec(
                 name="search_reports",
                 description=(
-                    "在财报知识库中做混合检索（向量 + BM25 + RRF + LLM 重排），返回带页码的原文片段。"
+                    "在财报知识库中做混合检索（向量 + BM25 + RRF 融合），返回带页码的原文片段（不重排，快）。"
                     "适合查具体数字、口径、原文表述。只能检索已在库中的报告。"
                 ),
                 parameters={

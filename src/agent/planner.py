@@ -64,9 +64,6 @@ class FinancialAgent:
             self._client = OpenAI(base_url=COMPATIBLE_BASE_URL, api_key=api_key, timeout=180)
         return self._client
 
-    def _tool_map(self) -> Dict[str, Callable[..., str]]:
-        return {spec.name: spec.func for spec in self.toolbox.specs()}
-
     def _system_messages(self, session_id: str, question: str) -> List[Dict[str, str]]:
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         if self.memory is None:
@@ -96,7 +93,6 @@ class FinancialAgent:
         question: str,
         session_id: str = "default",
         on_step: Optional[Callable[[Dict[str, Any]], None]] = None,
-        kind: str = "string",
     ) -> Dict[str, Any]:
         specs = self.toolbox.specs()
         tools = [spec.as_openai_schema() for spec in specs]
@@ -148,6 +144,7 @@ class FinancialAgent:
                     args = {}
 
                 fn = tool_map.get(name)
+                elapsed = 0.0
                 if fn is None:
                     result = json.dumps({"error": f"未知工具：{name}"}, ensure_ascii=False)
                 else:

@@ -1,7 +1,7 @@
 # planner.py 分析报告
 
 > 面向：要调 Agent 的步数 / 模型 / 温度、改系统提示词，或排查「模型不查库直接答」「工具明明报错却给了答案」「多轮追问答非所问」的开发者。
-> 覆盖：`src/agent/planner.py`（201 行），以及它驱动的 `ToolBox`（`src/agent/tools.py`）与 `MemoryManager`（`src/memory/`）。
+> 覆盖：`src/agent/planner.py`（198 行）
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -29,10 +29,10 @@ record_turn(session_id, question, final_text) → {final_answer, steps, model, e
 
 **是什么**
 
-- **规划循环执行器**（`:112–179`）：一次 `create` = 一次决策；有 `tool_calls` 就继续，没有就收尾。没有额外的规划阶段，规划就是模型本身。
-- **工具契约的持有者**：`tools` 来自 `ToolBox.specs()`（`:101–102`），`tool_map` 负责名字到函数的派发（`:103`），系统提示词写定工具的使用顺序（`:18–30`）。
-- **失败守卫**：结果含 `"error"` 时追加重试提醒（`:168–177`）；整轮全部调用失败时覆盖答案（`:181–186`），避免把「检索失败」伪装成「没有数据」。
-- **记忆边界**：开头把记忆块注入 system（`:70–91`），结尾把这一轮写回记忆（`:195–200`）。
+- **规划循环执行器**（`:108–176`）：一次 `create` = 一次决策；有 `tool_calls` 就继续，没有就收尾。没有额外的规划阶段，规划就是模型本身。
+- **工具契约的持有者**：`tools` 来自 `ToolBox.specs()`（`:97–98`），`tool_map` 负责名字到函数的派发（`:99`），系统提示词写定工具的使用顺序（`:18–30`）。
+- **失败守卫**：结果含 `"error"` 时追加重试提醒（`:165–174`）；整轮全部调用失败时覆盖答案（`:179–183`），避免把「检索失败」伪装成「没有数据」。
+- **记忆边界**：开头把记忆块注入 system（`:67–88`），结尾把这一轮写回记忆（`:192–197`）。
 
 **不是什么**
 
@@ -47,13 +47,12 @@ record_turn(session_id, question, final_text) → {final_answer, steps, model, e
 |---|---|---|
 | `COMPATIBLE_BASE_URL` | 15 | DashScope 兼容模式端点 |
 | `DEFAULT_AGENT_MODEL` | 16 | `DASHSCOPE_CHAT_MODEL` 或 `qwen-plus` |
-| `SYSTEM_PROMPT` | 18–30 | 7 条工作规则，决定工具调用策略与口径 |
+| `SYSTEM_PROMPT` | 18–30 | 编号 0–7 的 8 条工作规则，决定工具调用策略与口径 |
 | `FinancialAgent` | 33 | Agent 主体 |
 | `FinancialAgent.__init__` | 36–53 | 模型三级回退、步数夹取、ToolBox/记忆装配 |
 | `FinancialAgent.client` | 56–65 | 懒建 `OpenAI` 客户端（`timeout=180`） |
-| `FinancialAgent._tool_map` | 67–68 | 工具名 → 函数（**死代码**，`run` 不用） |
-| `FinancialAgent._system_messages` | 70–91 | `SYSTEM_PROMPT` + 带免责声明的记忆块 |
-| `FinancialAgent.run` | 94–201 | 规划循环、工具执行、纠偏、记忆写回、返回结果 |
+| `FinancialAgent._system_messages` | 67–88 | `SYSTEM_PROMPT` + 带免责声明的记忆块 |
+| `FinancialAgent.run` | 91–198 | 规划循环、工具执行、纠偏、记忆写回、返回结果 |
 
 ## 2. 关键类与函数详解
 
@@ -64,17 +63,17 @@ record_turn(session_id, question, final_text) → {final_answer, steps, model, e
 
 ### 2.2 `SYSTEM_PROMPT` — `:18–30`
 
-一段总述（`:20`）+ 7 条规则（`:21–30`）：
+一段总述（`:20`）+ 编号 0–7 的 8 条规则（`:21–30`；从 0 起编号，容易被误记为「7 条」）：
 
 | 规则 | 行 | 内容 | 为什么需要 |
 |---|---|---|---|
 | 0 | 21 | 取证优先：涉及数字先调工具，**记忆块不能当事实** | 记忆注入后模型最容易犯的错 |
-| 1 | 22 | 路由：具体财务数字先 `search_reports`，碎片/单季/口径问题直接 `answer_question` | 两条路径成本差 200 倍 |
+| 1 | 22 | 按问题类型选工具：库里有什么 → `list_knowledge_base`；财务数字/口径/原文 → `search_reports`（必要时 `answer_question`）；多公司对比 → `compare_companies`；问过什么 → `recall_memory` | 6 个工具各有适用面，乱选会浪费步数 |
 | 2 | 23 | 不臆造：工具没给的一律「知识库中没有相关信息」 | 与规则 6 配合挡住训练记忆 |
 | 3 | 24 | 同一 `query` 最多查一次，别换写法反复调 | 6 步预算很容易被原地打转吃光 |
-| 4 | 25–26 | 结论 + 依据（报告/页码）+ 口径；**4Q24 ≠ 2024 全年**，单季 22.6% 不能当全年 18.6% | 库里同时有季度与年度口径，实测答错过 |
-| 5 | 27–28 | 工具回 `error` 时修正参数重试一次；`search` 不足以支撑结论就改用 `answer_question` | 毛利率问题就是靠这条走到 18.6% |
-| 6 | 29 | **严禁**用训练记忆代替知识库，包括「2024 年报尚未发布」「2025 一季报」这类断言 | 训练截止造成的事实性幻觉 |
+| 4 | 25–26 | 结论 + 依据（报告/页码）+ 口径；**「2024 年毛利率」≠「4Q24 毛利率」**，22.6% 若出自单季就必须注明；找不到全年口径先补一次针对性检索 | 库里同时有季度与年度口径，实测答错过 |
+| 5 | 27–28 | 工具回 `error` 时修正参数重试一次，仍失败答「知识库检索失败：<原因>」；`search` 片段不足（只有单季/无全年）就改用 `answer_question` | 毛利率问题就是靠这条走到 18.6% |
+| 6 | 29 | **严禁**用训练记忆代替知识库；点明本库含 9 份中芯国际报告（含 2024 年报、2025 一季报点评），禁止说「某年数据尚未发布」「最新只到 2023 年」 | 训练截止造成的事实性幻觉 |
 | 7 | 30 | 最多 6 步，够了就总结 | 与 `max_steps=6` 对齐（但提示词是写死的，见 §6.10） |
 
 注意规则 0 与规则 6 是两道不同防线：规则 0 管「注入的记忆」，规则 6 管「模型自己的参数记忆」。
@@ -82,46 +81,42 @@ record_turn(session_id, question, final_text) → {final_answer, steps, model, e
 ### 2.3 `__init__(pipeline, model=None, max_steps=6, temperature=0.2, memory=None, toolbox=None)` — `:36–53`
 
 - `:45` 函数内 `from agent.tools import ToolBox`，避免 `agent/__init__.py` 的循环导入。
-- `model` 三级回退（`:48`）；`max_steps` 夹到 `[1, 20]`（`:49`）；`temperature` 原样保存（`:50`），默认 0.2 让工具选择稳定。
+- `model` 三级回退（`:48`）；`max_steps` 只做下限保护 `max(1, int(max_steps))`（`:49`，没有上限）；`temperature` 原样保存（`:50`），默认 0.2 让工具选择稳定。
 - `toolbox` 可注入（`:51`）：测试时传替身即可完全不碰检索；不传则用 `pipeline` + `memory` 现造一个。
 - `memory` 回退到 `toolbox.memory`（`:52`），所以 `FinancialAgent(pipeline, memory=m)` 和 `ToolBox(pipeline, memory=m)` 两种写法等价。
 
 ### 2.4 `client` 属性 — `:56–65`
 
 - 懒 `from openai import OpenAI`（`:59`）；未装 SDK 时 `ImportError`，未配 key 时 `RuntimeError`（`:61–63`，提示写到项目根目录 `.env`）。
-- `OpenAI(base_url=COMPATIBLE_BASE_URL, api_key=api_key, timeout=180)`（`:64`）。180 秒是给 `answer_question` 这类长工具留的余量——实测单步 74.86 秒，默认 10 分钟会更稳但会让「卡住」更难暴露，180 是折中。
+- `OpenAI(base_url=COMPATIBLE_BASE_URL, api_key=api_key, timeout=180)`（`:64`）。180 秒是给 `answer_question` 这类长工具留的余量——实测单步 74.86 秒，约 2.4 倍余量；再放宽会让「卡住」更难暴露。
 - 客户端缓存在 `self._client`，同一 `FinancialAgent` 的多次 `run` 复用一个连接池。
 
-### 2.5 `_tool_map()` — `:67–68`
+### 2.5 `_system_messages(session_id, question) -> List[Dict]` — `:67–88`
 
-一行字典推导 `{s.name: s.func for s in self.toolbox.specs()}`，但 **`run` 没有调用它**（`:101–103` 重新取了一次 specs 并自建 `tool_map`）。属于死代码，保留不影响行为，但改工具注册逻辑时改错地方不会有任何报错——这是它最危险的地方。
+- 顺序：`[SYSTEM_PROMPT]`，有记忆时追加第二个 system 块（`:68`、`:77–87`）。
+- `memory is None` 直接返回（`:69–70`）；`build_context` 抛异常只打印并退回「无记忆」模式（`:71–75`），不阻断问答。
+- `ctx["block"]` 非空时加**显式免责声明**（`:80–85`）：「以下是同一会话的历史对话，仅用于理解指代关系与上下文连续性。它是『过去说过的话』，不是知识库事实：其中的数字可能有误，任何数值结论都必须重新调用工具检索原文后再给出。」这条是踩坑后加的（见 §6.2）。
+- `block` 的来源是 `MemoryManager.build_context`：`【对话记忆】` + `【长期记忆（历史对话中检索到的事实）】` 两段（`src/memory/manager.py:131–137`），并在 `stats` 里回报 `injected_tokens` / `naive_tokens`（`src/memory/manager.py:144–156`）。
 
-### 2.6 `_system_messages(session_id, question) -> List[Dict]` — `:70–91`
+### 2.6 `run(question, session_id="default", on_step=None)` — `:91–198`
 
-- 顺序：`[SYSTEM_PROMPT]`，有记忆时追加第二个 system 块（`:71`、`:79–90`）。
-- `memory is None` 直接返回（`:72–73`）；`build_context` 抛异常只打印并退回「无记忆」模式（`:74–78`），不阻断问答。
-- `ctx["block"]` 非空时加**显式免责声明**（`:84–86`）：「它是『过去说过的话』，不是知识库事实：其中的数字可能有误，任何数值结论都必须重新调用工具检索原文后再给出。」这条是踩坑后加的（见 §6.2）。
-- `block` 的来源是 `MemoryManager.build_context`：`【对话记忆】` + `【长期记忆（历史对话中检索到的事实）】` 两段（`src/memory/manager.py:133–143`），按 token 预算截断（`:144–160`）。
+签名里已没有 `kind`（旧参数从未生效，已删，见 §6.7）；答案形态由模型选择的 `answer_question(kind=...)` 决定。
 
-### 2.7 `run(question, session_id="default", on_step=None, kind="string")` — `:94–201`
-
-`kind` 参数保留但**从未使用**（`:99`；见 §6.5），实际形态由模型选择的工具决定。
-
-1. **准备**（`:101–106`）：`specs = self.toolbox.specs()` → `schemas` → `tool_map`；`messages = self._system_messages(...) + [{"role": "user", "content": question}]`；`steps` 与 `started` 计时开始。
-2. **决策**（`:112–119`）：`for step in range(1, self.max_steps + 1)`；`self.client.chat.completions.create(model=self.model, messages=messages, tools=schemas, tool_choice="auto", temperature=self.temperature)`。`tool_choice="auto"` 是默认值，显式写上是为了表明「不强制调工具」。
-3. **收尾判定**（`:120–125`）：`msg = resp.choices[0].message`；`calls = getattr(msg, "tool_calls", None)`；无 `tool_calls` → `final_text = (msg.content or "").strip()`，`break`。
-4. **落 assistant 消息**（`:127–140`）：带 `tool_calls` 的 assistant 消息必须先入 `messages`，否则后面的 `role="tool"` 没有归属，OpenAI 协议会 400。每个 call 记 `{id, type: "function", function: {name, arguments}}`，`arguments` 原样保留（字符串）。
-5. **执行工具**（`:142–167`）：逐个 call 串行执行：
-   - `raw_args = call.function.arguments`（`:144`）；`json.loads` 失败时退化为 `{}`（`:146–148`），随后大概率以缺参调用 → `TypeError` → error JSON。
-   - `fn = tool_map.get(name)`，未知工具直接回 `{"error": "未知工具: ..."}`（`:150–152`）。**这条分支没有给 `elapsed` 赋值**（见 §6.7）。
-   - `try: result = fn(**args)`（`:156`）；`TypeError` 单独提示「参数错误」（`:157–158`），其它异常回 `{"error": "ExcType: ..."}`（`:159–160`）。注意工具层 `wrap` 已经把异常吞成 JSON，这里再包一层是因为 `tool_map` 里的函数也可能被替换成未包装版本。
-   - `step_info` 保存**完整** `result`、`seconds`（`:163`），并回调 `on_step(step_info)`（`:165–166`）——Streamlit 的实时进度依赖它。
-   - `messages.append({"role": "tool", "tool_call_id": call.id, "content": result})`（`:167`）。
-6. **纠偏**（`:168–177`）：`'"error"' in result`（子串判断）→ `messages.append({"role": "system", "content": "[系统提醒] 刚才的工具调用报错了：{result[:200]}。请修正参数重试一次；如果仍失败，直接回答“知识库检索失败”，不得使用模型自身记忆作答。"})`。这条 system 消息插在 tool 之后、下一次 `create` 之前，是「模型读到的最后一段话」，权重很高。
-7. **步数耗尽**（`:178–179`）：`for...else` 在没有 `break` 时触发，`final_text = "（达到最大步数仍未得出结论，请缩小问题范围后重试。）"`。
-8. **全失败覆盖**（`:181–186`）：`succeeded = [s for s in steps if '"error"' not in s["result"]]`；为空则 `final_text = f"知识库检索失败，无法作答（全部 {len(steps)} 次工具调用均报错）。\n\n原因：{first_err[:300]}"`。这挡住的是「工具全挂但模型仍编一个答案」。
-9. **组装返回**（`:188–194`）：`{"final_answer": final_text, "steps": steps, "model": self.model, "elapsed": round(time.time() - started, 2), "memory": None}`（`:188–194`）。
-10. **写回记忆**（`:195–200`）：`self.memory.record_turn(session_id, question, final_text)` + `stats()`；写失败只打印，不影响答案。
+1. **准备**（`:97–102`）：`specs = self.toolbox.specs()` → `tools`（schema 列表）→ `tool_map`；`messages = self._system_messages(...) + [{"role": "user", "content": question}]`。
+2. **决策**（`:108–115`）：`for step in range(1, self.max_steps + 1)`；`self.client.chat.completions.create(model=self.model, messages=messages, tools=tools, tool_choice="auto", temperature=self.temperature)`。`tool_choice="auto"` 是默认值，显式写上是为了表明「不强制调工具」。
+3. **收尾判定**（`:116–121`）：`msg = resp.choices[0].message`；`calls = getattr(msg, "tool_calls", None)`；无 `tool_calls` → `final_text = (msg.content or "").strip()`，`break`。
+4. **落 assistant 消息**（`:123–136`）：带 `tool_calls` 的 assistant 消息必须先入 `messages`，否则后面的 `role="tool"` 没有归属，OpenAI 协议会 400。每个 call 记 `{id, type: "function", function: {name, arguments}}`，`arguments` 原样保留（字符串）。
+5. **执行工具**（`:138–164`）：逐个 call 串行执行：
+   - `raw_args = call.function.arguments`（`:140`）；`json.loads` 失败时退化为 `{}`（`:141–144`），随后大概率以缺参调用 → `TypeError` → error JSON。
+   - `elapsed = 0.0` 先置零（`:147`），再 `fn = tool_map.get(name)`；未知工具直接回 `{"error": "未知工具：..."}`（`:148–149`），`seconds` 记 0，不会再出现未绑定变量（见 §6.5）。
+   - `try: result = fn(**args)`（`:152–153`）；`TypeError` 单独提示「参数错误」（`:154–155`），其它异常回 `{"error": "ExcType: ..."}`（`:156–157`）。注意工具层 `wrap` 已经把异常吞成 JSON，这里再包一层是因为 `tool_map` 里的函数也可能被替换成未包装版本。
+   - `step_info` 保存**完整** `result`、`seconds`（`:160`），并回调 `on_step(step_info)`（`:162–163`）——Streamlit 的实时进度依赖它。
+   - `messages.append({"role": "tool", "tool_call_id": call.id, "content": result})`（`:164`）。
+6. **纠偏**（`:165–174`）：`'"error"' in result`（子串判断）→ 追加一条 system：「上一步工具调用失败。请修正参数重试一次；若再次失败，直接回答「知识库检索失败：<原因>」，不得使用模型自身记忆作答。」这条消息插在 tool 之后、下一次 `create` 之前，是「模型读到的最后一段话」，权重很高。
+7. **步数耗尽**（`:175–176`）：`for...else` 在没有 `break` 时触发，`final_text = final_text or "（达到最大步数仍未得出结论，请缩小问题范围后重试）"`（已有内容则不覆盖）。
+8. **全失败覆盖**（`:179–183`）：`succeeded = [s for s in steps if '"error"' not in (s.get("result") or "")]`；`steps` 非空且一个都没成功时，`first_err` 取首条失败结果的前 300 字符（`:180–182`），覆盖 `final_text = f"知识库检索失败，无法作答（全部 {len(steps)} 次工具调用均报错）。\n\n原因：{first_err}"`（`:183`）。这挡住的是「工具全挂但模型仍编一个答案」。
+9. **组装返回**（`:185–191`）：`{"final_answer": final_text, "steps": steps, "model": self.model, "elapsed": round(time.time() - started, 2), "memory": None}`。
+10. **写回记忆**（`:192–197`）：记忆开启时 `record_turn(session_id, question, final_text)` + `stats()`（`:194–195`）；写失败只打印，不影响答案。
 
 ## 3. 数据流（真实一轮）
 
@@ -146,47 +141,47 @@ record_turn(session_id, question, final_text) → {final_answer, steps, model, e
 8 assistant "2024 年全年毛利率为 18.6%…（东方证券 p…）"  ← 无 tool_calls，收尾
 ```
 
-耗时构成：`elapsed` 从 `:106` 起算，包含所有 `create` 往返与工具执行，所以毛利率那一轮约 75 秒，主要花在 `answer_question`（74.86 秒）而不是模型决策。
+耗时构成：`elapsed` 从 `:105` 起算，包含所有 `create` 往返与工具执行，所以毛利率那一轮约 75 秒，主要花在 `answer_question`（74.86 秒）而不是模型决策。
 
 ## 4. 依赖与配置（内部模块 / 第三方 / 环境变量 / 路径）
 
 - **第三方**：`openai`（`:59` 懒加载，仅用 `OpenAI` 客户端）。其余只有 `json` / `os` / `time` / `typing`（`:10–13`）。
-- **内部**：`agent.tools.ToolBox`（`:45`，懒加载）；`Pipeline.answer_single_question` / `check_databases` 经工具间接调用；`MemoryManager` 由 `Pipeline.ask_agent` 传入（`src/pipeline.py:626–631`）。
+- **内部**：`agent.tools.ToolBox`（`:45`，懒加载）；`Pipeline.answer_single_question` / `check_databases` 经工具间接调用；`MemoryManager` 由 `Pipeline.ask_agent` 传入（`src/pipeline.py:612–631`）。
 - **环境变量**：`DASHSCOPE_API_KEY`（必需，`:61–63`）、`DASHSCOPE_AGENT_MODEL`（可选，`:48`）、`DASHSCOPE_CHAT_MODEL`（可选，`:16`）；`ES_URL` / `RAGCY_MEMORY_INDEX` 随记忆后端生效（`src/memory/long_term.py:29–30`）。
 - **端点**：写死为 DashScope 兼容模式（`:15`），无法用配置切换到 OpenAI/其它厂商；要换厂商得改常量或加参数。
-- **参数面**：`model`、`max_steps`、`temperature`、`session_id`、`on_step`、`kind`（未生效）。`session_id` 同时用于记忆读写（`:105`、`:197`），CLI 默认 `agent-cli`（`src/cli.py:398`）。
+- **参数面**：`model`、`max_steps`、`temperature`、`session_id`、`on_step`。`session_id` 同时用于记忆读写（`:101`、`:194`），CLI 默认 `agent-cli`（`src/cli.py:398`）。
 
 ## 5. 调用关系
 
 | 调用方 | 位置 | 方式 |
 |---|---|---|
-| `Pipeline.ask_agent` | `src/pipeline.py:626–631` | `from agent import FinancialAgent` → 构造 → `run(question, session_id, model, max_steps, on_step, kind)` |
+| `Pipeline.ask_agent` | `src/pipeline.py:612–631` | `FinancialAgent(self, model, max_steps, memory)` → `agent.run(question, session_id=session_id, on_step=on_step)`（不传 `kind`） |
 | CLI `agent` 命令 | `src/cli.py:396–432` | `MemoryManager(prefer=...)` + `Pipeline(_data_root(), run_config=configs['max'])` → `ask_agent`，`show()` 打印每步 |
 | Streamlit | `app_streamlit.py:122–137` | `use_agent` 模式构造 `on_step` 写 status，完成后 `render_answer` |
 | 包导出 | `src/agent/__init__.py:3` | `from agent import FinancialAgent, SYSTEM_PROMPT` |
 
-`run` 内部的调用点：`_system_messages`（`:105`）、`client`（`:113`）、`tool_map[...]`（`:156`）、`on_step`（`:166`）、`memory.record_turn`（`:197`）、`memory.stats`（`:198`）。
+`run` 内部的调用点：`_system_messages`（`:101`）、`client`（`:109`）、`tool_map[...]`（`:146`）、`on_step`（`:162–163`）、`memory.record_turn`（`:194`）、`memory.stats`（`:195`）。
 
 ## 6. 注意事项 / 坑
 
 **已修（保留教训，改代码时别回退）**
 
-1. **工具报错后模型用训练记忆编造**（实测回答「2024 年报尚未发布」）：现在三层——`SYSTEM_PROMPT` 规则 6（`:29`）、error 后的 system 提醒（`:168–177`）、全失败覆盖（`:181–186`）。删掉任何一层，幻觉都会回来。
-2. **长期记忆把错误答案带回下一轮**：`_system_messages` 的免责声明（`:84–86`）+ 清理测试会话（`memory.reset_session` / `delete_session`）双管齐下。但失败轮仍会被写入（见 §6.9），所以清理是运维动作，不是代码保证。
+1. **工具报错后模型用训练记忆编造**（实测回答「2024 年报尚未发布」）：现在三层——`SYSTEM_PROMPT` 规则 6（`:29`）、error 后的 system 提醒（`:165–174`）、全失败覆盖（`:179–183`）。删掉任何一层，幻觉都会回来。
+2. **长期记忆把错误答案带回下一轮**：`_system_messages` 的免责声明（`:80–85`）+ 清理测试会话（`memory.reset_session` / `delete_session`）双管齐下。但失败轮仍会被写入（见 §6.9），所以清理是运维动作，不是代码保证。
 3. **`HybridRetriever` 构造参数错误**：第一版给 `reranking_model` / `api_provider` 传参直接 `AttributeError`；现已在 `src/agent/tools.py:58–67` 对齐真实签名。
-4. **LLM 重排单次 77 秒**：`tools.py:65` 关掉 `llm_reranking` 后单次检索 0.3 秒级；这是 Agent 能多步迭代的前提。
+4. **LLM 重排单次 77 秒**：`tools.py:65` 关掉 `llm_reranking` 后单次检索 0.3 秒级；这是 Agent 能多步迭代的前提。`search_reports` 的 description 也已同步改成「不重排，快」（`tools.py:178–181`）。
+5. **未知工具导致 `elapsed` 未绑定（已修）**：旧 `if fn is None` 分支不赋值 `elapsed`，后面的 `step_info` 直接引用——首次即命中未知工具名会 `UnboundLocalError`，若之前有成功调用则沿用上一条耗时。现在 `elapsed = 0.0` 在分支前初始化（`:147`），未知工具只回 error JSON、`seconds` 记 0（`:148–149`）。
+6. **`_tool_map` 死代码已删**：旧版有一行 `{s.name: s.func for s in self.toolbox.specs()}` 的辅助方法，而 `run` 自己重算一遍（现 `:97–99`），改错地方不会生效。该方法是纯冗余，已整体删除。
+7. **`run()` 的 `kind` 参数已删**：旧签名带 `kind="string"` 却从未读取，容易让人以为外部能控制答案形态；现在签名是 `run(question, session_id="default", on_step=None)`（`:91–96`），答案形态由模型选 `answer_question(kind=...)` 决定。
 
 **仍存在**
 
-5. **`kind` 参数从未使用**（`:99`）：签名里有，`run` 内不读。要控制答案形态只能依赖模型选 `answer_question(kind=...)`，外部传 `kind` 无效。
-6. **`_tool_map` 死代码**（`:67–68`）：`run` 自己算（`:101–103`）。改工具注册逻辑时改到 `_tool_map` 不会生效。
-7. **未知工具导致 `elapsed` 未绑定**：`:150–152` 的 `if fn is None` 分支不赋值 `elapsed`，`:163` 直接引用。若第一次调用就是未知工具名，`UnboundLocalError`（在 `try` 块之外，直接冒泡出 `run`）；若之前有成功调用，则沿用**上一条**的耗时，`steps` 里出现错误数据。
-8. **`'"error"' in result` 是子串判断**（`:168`、`:181–182`）：检索正文里若恰好出现带引号的 `error` 会被误判为失败并触发纠偏；反之工具返回非 JSON 的裸错误文本不会被识别为失败。更稳的做法是让工具统一返回 `{"ok": bool, ...}` 再看字段。
-9. **失败轮仍写记忆**（`:195–198` 无条件 `record_turn`）：下一轮 `build_context` 会把「知识库检索失败…」带进 system。免责声明缓解了「当事实」，但没有阻止「当上下文」。
+8. **`'"error"' in result` 是子串判断**（`:165`、`:178`）：检索正文里若恰好出现带引号的 `error` 会被误判为失败并触发纠偏；反之工具返回非 JSON 的裸错误文本不会被识别为失败。更稳的做法是让工具统一返回 `{"ok": bool, ...}` 再看字段。
+9. **失败轮仍写记忆**（`:192–195`：记忆开启时无条件 `record_turn`）：下一轮 `build_context` 会把「知识库检索失败…」带进 system。免责声明缓解了「当事实」，但没有阻止「当上下文」。
 10. **提示词写死「最多 6 步」**（`:30`）而 `max_steps` 可配（`:40`、`:49`）：传 `--max-steps 10` 时提示词与循环不一致，模型会在第 6 步后自己收尾。
-11. **空回答直接返回空串**：`msg.content` 为空且无 `tool_calls` 时 `final_text = ""` 并 `break`（`:123–125`），不会走 `for...else` 的兜底文案，最终 `final_answer` 是空字符串。
-12. **无 API 重试 / 退避**：`:113–119` 的超时、429、401 直接抛出 `run`；调用方要自己兜底（Streamlit `app_streamlit.py:147–149` 就是兜成 `{"final_answer": "-"}`）。
-13. **工具串行执行**（`:142`）：同一 assistant 消息里的多个 `tool_calls` 逐个跑，多个失败会连续插入多条相同的 system 提醒，进一步挤占上下文。
+11. **空回答直接返回空串**：`msg.content` 为空且无 `tool_calls` 时 `final_text = ""` 并 `break`（`:119–121`），不会走 `for...else` 的兜底文案，最终 `final_answer` 是空字符串。
+12. **无 API 重试 / 退避**：`:109–115` 的超时、429、401 直接抛出 `run`；调用方要自己兜底（Streamlit `app_streamlit.py:147–149` 就是兜成 `{"final_answer": "-"}`）。
+13. **工具串行执行**（`:138`）：同一 assistant 消息里的多个 `tool_calls` 逐个跑，多个失败会连续插入多条相同的 system 提醒，进一步挤占上下文。
 14. **`steps` 体积大**：`steps[*].result` 是完整工具输出（≤6000 字符/条，`tools.py:39`），6 步最多约 36k 字符随返回值进前端；CLI 只打印前 300（`src/cli.py:417`），Streamlit 的 `status` 也是短摘要。
 
 ## 7. 最小使用示例
