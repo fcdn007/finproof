@@ -148,6 +148,47 @@ def chat(
     raise RuntimeError(f"DashScope 调用重试 {retries} 次仍失败：{last_response}")
 
 
+COMPATIBLE_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+
+
+def stream_chat(
+    messages: List[Dict[str, str]],
+    model: Optional[str] = None,
+    temperature: float = 0.3,
+    timeout: float = 180.0,
+):
+    """流式调用 qwen（OpenAI 兼容端点），逐段 yield 文本增量。
+
+    与 `chat()` 的分工：`chat()` 走 dashscope SDK、要完整 JSON；流式场景只需要
+    纯文本增量，用 openai SDK 更直接（`stream=True` 直接给 delta 迭代器）。
+    """
+    from openai import OpenAI
+
+    ensure_env()
+    api_key = os.getenv("DASHSCOPE_API_KEY")
+    if not api_key:
+        raise RuntimeError("未配置 DASHSCOPE_API_KEY，请在项目根目录的 .env 中添加该键")
+    model = model or os.getenv("DASHSCOPE_CHAT_MODEL") or DEFAULT_CHAT_MODEL
+
+    client = OpenAI(base_url=COMPATIBLE_BASE_URL, api_key=api_key, timeout=timeout)
+    stream = client.chat.completions.create(
+        model=model,
+        messages=messages,
+        temperature=temperature,
+        stream=True,
+        # 让服务端在最后一帧带上 usage，便于统计 token（部分模型忽略该参数）
+        stream_options={"include_usage": True},
+    )
+    for chunk in stream:
+        choices = getattr(chunk, "choices", None)
+        if not choices:
+            continue
+        delta = choices[0].delta
+        text = getattr(delta, "content", None)
+        if text:
+            yield text
+
+
 def chat_json(
     messages: List[Dict[str, str]],
     model: Optional[str] = None,

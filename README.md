@@ -31,7 +31,11 @@ pdf_reports/*.pdf
 ```
 RAG-cy/
 ├── main.py                     # CLI 入口（薄壳，仅做 src-layout 路径引导）
-├── app_streamlit.py            # Streamlit 界面（多轮对话 / 单题问答 / Agent 四档模式）
+├── app_streamlit.py            # [deprecated] Streamlit 界面（过渡期对照）
+├── backend/                    # FastAPI 后端（SSE 流式 + 知识库/评估接口）
+├── web/                        # Next.js 15 前端（对话页 / 知识库页）
+├── docker/                     # Dockerfile（api / web）+ nginx SSE 反代配置
+├── docker-compose.yml          # api + web + nginx 一键起
 ├── pyproject.toml              # 打包元数据（pip install -e . 后可用 rag-cy 命令）
 ├── requirements.txt            # 运行依赖
 ├── .env.example                # 环境变量模板
@@ -102,6 +106,23 @@ streamlit run app_streamlit.py                  # 图形界面
 - 融合是 **RRF**（`_rrf_fuse(k=60)`），不是加权求和；`JinaReranker` 为保留实现，主链路只用 LLM 重排。
 - 默认模型 `qwen-plus`（`qwen-turbo` 在部分账号下会被限流）。
 - 长期记忆用 Elasticsearch（`ES_URL`，IK 分词）；连不上会自动降级到 SQLite FTS5，无需手工切换。
+
+## Web 界面（FastAPI + Next.js，流式）
+
+Streamlit 之外的另一套前后端分离界面，支持 **SSE 流式输出**（逐字出字 + 工具调用 + 编排轨迹 + 引用）：
+
+```bash
+# 后端
+cd backend && PYTHONPATH=. ../.venv/bin/python -m uvicorn app.main:app --reload --port 8000
+
+# 前端
+cd web && npm install --cache "$PWD/../.npm-cache" && npm run dev   # http://localhost:3000
+```
+
+- 对话页 `/`：模式切换（自动路由 / 反应式 / 深思熟虑 / 固定 RAG）、会话记忆、轨迹与引用。
+- 知识库页 `/kb`：分块统计、方法库（Skill）、评估报告。
+- 生产：`docker compose up`（api + web + nginx，含 SSE 反代配置）；详解见 [docs/web.md](docs/web.md)。
+- `app_streamlit.py` 已标记 deprecated。
 
 ## 文档
 

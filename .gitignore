@@ -202,3 +202,10 @@ data/stock_data/answers_*.json
 
 # 临时目录（技能包克隆等）
 .tmp-*/
+
+# 前端（Next.js）
+web/node_modules/
+web/.next/
+web/out/
+web/next-env.d.ts
+.npm-cache/

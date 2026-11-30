@@ -1,0 +1,15 @@
+[project]
+name = "ragcy-api"
+version = "0.1.0"
+description = "RAG-cy 后端：FastAPI + SSE 流式问答"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115,<0.140",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.5",
+    "python-multipart>=0.0.9",
+]
+
+[tool.setuptools]
+packages = ["app"]

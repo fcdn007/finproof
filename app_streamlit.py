@@ -1,6 +1,8 @@
-"""Streamlit 前端：Agent 自主规划 / 固定 RAG 流水线 + 分级记忆。
+"""[DEPRECATED] 单文件 Streamlit 界面。
 
-启动：`streamlit run app_streamlit.py`
+新的 Web 界面在 `web/`（Next.js）+ `backend/`（FastAPI + SSE），支持 Token 级流式输出、
+工具调用轨迹与引用渲染。本文件保留仅为过渡期对照，Web 版稳定后删除。
+运行：streamlit run app_streamlit.py
 """
 import json
 import sys

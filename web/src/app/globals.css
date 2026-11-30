@@ -1,0 +1,25 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root { color-scheme: dark; }
+html, body { height: 100%; }
+body { background: #0b0f14; color: #e6edf3; }
+
+/* 细滚动条 */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #22303f; border-radius: 6px; }
+
+.prose-fin { line-height: 1.75; }
+.prose-fin h1, .prose-fin h2, .prose-fin h3 { font-weight: 600; margin: 0.9em 0 0.45em; }
+.prose-fin h1 { font-size: 1.25rem; }
+.prose-fin h2 { font-size: 1.1rem; }
+.prose-fin h3 { font-size: 1rem; }
+.prose-fin p { margin: 0.5em 0; }
+.prose-fin ul, .prose-fin ol { margin: 0.5em 0 0.5em 1.2em; }
+.prose-fin ul { list-style: disc; }
+.prose-fin ol { list-style: decimal; }
+.prose-fin code { background: #18212e; padding: 0.1em 0.35em; border-radius: 4px; font-size: 0.9em; }
+.prose-fin table { border-collapse: collapse; margin: 0.6em 0; font-size: 0.9em; }
+.prose-fin th, .prose-fin td { border: 1px solid #22303f; padding: 0.3em 0.6em; }
+.prose-fin th { background: #18212e; }

@@ -106,6 +106,158 @@ class FinancialAgent:
             )
         return messages
 
+    # ---------- 流式主流程 ----------
+    def run_stream(
+        self,
+        question: str,
+        session_id: str = "default",
+        record_memory: bool = True,
+    ):
+        """ReAct 循环的流式版本，yield `(event, payload)` 元组。
+
+        event 取值：`token`（文本增量）、`tool`（工具开始/结束）、`done`（最终结果）。
+        与 `run()` 的区别只在「读响应」这一段：这里逐帧聚合 delta，工具调用参数
+        也是分片到达的，必须按 `index` 累积到流结束后再执行。
+        """
+        self.toolbox.set_session(session_id)
+        specs = self.toolbox.specs()
+        tools = [spec.as_openai_schema() for spec in specs]
+        tool_map = {spec.name: spec.func for spec in specs}
+
+        messages = self._system_messages(session_id, question)
+        messages.append({"role": "user", "content": question})
+
+        steps: List[Dict[str, Any]] = []
+        started = time.time()
+        final_text = ""
+
+        for step in range(1, self.max_steps + 1):
+            stream = self.client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                tools=tools,
+                tool_choice="auto",
+                temperature=self.temperature,
+                stream=True,
+            )
+            step_text: List[str] = []
+            calls: Dict[int, Dict[str, str]] = {}
+            for chunk in stream:
+                choice = chunk.choices[0] if getattr(chunk, "choices", None) else None
+                if choice is None:
+                    continue
+                delta = getattr(choice, "delta", None)
+                if delta is None:
+                    continue
+                text = getattr(delta, "content", None)
+                if text:
+                    step_text.append(text)
+                    yield ("token", {"delta": text})
+                for tc in getattr(delta, "tool_calls", None) or []:
+                    slot = calls.setdefault(tc.index, {"id": "", "name": "", "args": ""})
+                    if getattr(tc, "id", None):
+                        slot["id"] = tc.id
+                    fn = getattr(tc, "function", None)
+                    if fn is not None:
+                        if getattr(fn, "name", None):
+                            slot["name"] += fn.name
+                        if getattr(fn, "arguments", None):
+                            slot["args"] += fn.arguments
+
+            content = "".join(step_text).strip()
+            if not calls:
+                final_text = content
+                break
+
+            ordered = [calls[i] for i in sorted(calls)]
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": [
+                        {
+                            "id": c["id"],
+                            "type": "function",
+                            "function": {"name": c["name"], "arguments": c["args"]},
+                        }
+                        for c in ordered
+                    ],
+                }
+            )
+
+            for call in ordered:
+                name = call["name"]
+                raw_args = call["args"] or "{}"
+                try:
+                    args = json.loads(raw_args) if raw_args.strip() else {}
+                except json.JSONDecodeError:
+                    args = {}
+
+                yield ("tool", {"name": name, "args": args, "status": "start"})
+                fn = tool_map.get(name)
+                elapsed = 0.0
+                if fn is None:
+                    result = json.dumps({"error": f"未知工具：{name}"}, ensure_ascii=False)
+                else:
+                    t0 = time.time()
+                    try:
+                        result = fn(**args)
+                    except TypeError as exc:
+                        result = json.dumps({"error": f"参数错误：{exc}"}, ensure_ascii=False)
+                    except Exception as exc:  # noqa: BLE001
+                        result = json.dumps(
+                            {"error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False
+                        )
+                    elapsed = round(time.time() - t0, 2)
+
+                failed = '"error"' in result
+                yield (
+                    "tool",
+                    {"name": name, "status": "end", "seconds": elapsed, "error": failed},
+                )
+                steps.append(
+                    {"step": step, "tool": name, "args": args, "seconds": elapsed, "result": result}
+                )
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                if failed:
+                    messages.append(
+                        {
+                            "role": "system",
+                            "content": (
+                                "上一步工具调用失败。请修正参数重试一次；若再次失败，"
+                                "直接回答「知识库检索失败：<原因>」，不得使用模型自身记忆作答。"
+                            ),
+                        }
+                    )
+        else:
+            final_text = final_text or "（达到最大步数仍未得出结论，请缩小问题范围后重试）"
+
+        succeeded = [s for s in steps if '"error"' not in (s.get("result") or "")]
+        if steps and not succeeded:
+            first_err = next(
+                (s["result"][:300] for s in steps if '"error"' in (s.get("result") or "")), ""
+            )
+            final_text = f"知识库检索失败，无法作答（全部 {len(steps)} 次工具调用均报错）。\n\n原因：{first_err}"
+
+        memory_stats = None
+        if self.memory is not None and record_memory:
+            try:
+                self.memory.record_turn(session_id, question, final_text)
+                memory_stats = self.memory.stats()
+            except Exception as exc:  # noqa: BLE001
+                print(f"[agent] 记忆写入失败：{type(exc).__name__}: {exc}")
+
+        yield (
+            "done",
+            {
+                "final_answer": final_text,
+                "steps": steps,
+                "model": self.model,
+                "elapsed": round(time.time() - started, 2),
+                "memory": memory_stats,
+            },
+        )
+
     # ---------- 主流程 ----------
     @traced(run_type="chain", name="agent.react")
     def run(

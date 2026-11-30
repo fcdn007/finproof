@@ -235,6 +235,184 @@ class HybridAgent:
             + [self._trace("深思熟虑", "synthesize", "汇总为研究报告", time.time() - t0)],
         }
 
+    # ---------- 流式编排 ----------
+    def run_stream(
+        self,
+        question: str,
+        session_id: str = "default",
+        mode: str = "auto",
+    ):
+        """三层编排的流式版本，yield `(event, payload)`。
+
+        事件与 LangGraph 的节点边界对齐：
+        `trace`（协调层/规划/子任务推进）、`token`（文本增量）、`tool`（工具调用）、
+        `done`（最终答案 + 轨迹）。反应式直接透传 `FinancialAgent.run_stream`，
+        深思熟虑则「子任务同步执行 + 最终汇总流式输出」——子任务的 ReAct 循环内部
+        仍然会调工具，但只有汇总阶段对用户逐字输出。
+        """
+        import time as _time
+
+        started = _time.time()
+        traces: List[Dict[str, Any]] = []
+        mode = (mode or "auto").strip().lower()
+        if mode not in MODES:
+            mode = "auto"
+
+        # ---- 1. 协调层：判定处理模式 ----
+        t0 = _time.time()
+        state: Dict[str, Any] = {"question": question, "session_id": session_id, "mode": mode}
+        if mode == "auto":
+            state = self.assess(state)  # type: ignore[assignment]
+            traces.extend(state.get("trace") or [])
+        else:
+            state["processing_mode"] = "deliberative" if mode == "deliberative" else "reactive"
+            state["query_type"] = "manual"
+            state["reason"] = f"用户显式指定 {mode}"
+            traces.append(self._trace("协调", "assess", f"用户显式指定 {mode}", _time.time() - t0))
+        yield (
+            "trace",
+            {
+                "node": "assess",
+                "label": f"{state.get('processing_mode')} / {state.get('query_type')}：{state.get('reason')}",
+                "seconds": round(_time.time() - t0, 2),
+            },
+        )
+        yield (
+            "meta",
+            {
+                "mode": mode,
+                "processing_mode": state.get("processing_mode"),
+                "query_type": state.get("query_type"),
+                "reason": state.get("reason"),
+            },
+        )
+
+        # ---- 2. 反应式：直接透传子 Agent 的流 ----
+        if state.get("processing_mode") != "deliberative":
+            final: Dict[str, Any] = {}
+            for event, payload in self.reactive.run_stream(
+                question, session_id=session_id, record_memory=True
+            ):
+                if event == "done":
+                    final = payload
+                    continue  # 反应式的 done 由外层统一发，避免重复
+                yield (event, payload)
+            yield (
+                "done",
+                {
+                    "final_answer": final.get("final_answer", ""),
+                    "steps": final.get("steps") or [],
+                    "trace": state.get("trace") or [],
+                    "memory": final.get("memory"),
+                    "processing_mode": "reactive",
+                    "query_type": state.get("query_type"),
+                    "elapsed": round(_time.time() - started, 2),
+                    "model": self.model,
+                },
+            )
+            return
+
+        # ---- 3. 深思熟虑：规划 → 逐个子任务取证 → 流式汇总 ----
+        t_plan = _time.time()
+        planned = self.plan(state)  # type: ignore[assignment]
+        state.update(planned)  # type: ignore[arg-type]
+        traces = state.get("trace") or traces
+        subtasks = (state.get("plan") or {}).get("subtasks") or []
+        yield (
+            "trace",
+            {
+                "node": "plan",
+                "label": "拆解为 %d 个子任务：%s"
+                % (len(subtasks), "；".join(t["goal"] for t in subtasks)),
+                "seconds": round(_time.time() - t_plan, 2),
+            },
+        )
+        yield ("plan", {"subtasks": [t["goal"] for t in subtasks]})
+
+        results: List[Dict[str, Any]] = []
+        for index, task in enumerate(subtasks, start=1):
+            goal = task["goal"]
+            t_sub = _time.time()
+            yield ("trace", {"node": f"execute[{index}]", "label": f"开始：{goal}"})
+            try:
+                answer = self.reactive.run(
+                    goal, session_id=session_id, record_memory=False
+                )
+                results.append(
+                    {
+                        "goal": goal,
+                        "answer": answer.get("final_answer", ""),
+                        "steps": answer.get("steps") or [],
+                    }
+                )
+                yield (
+                    "trace",
+                    {
+                        "node": f"execute[{index}]",
+                        "label": "完成：%s" % goal,
+                        "seconds": round(_time.time() - t_sub, 2),
+                        "steps": len(answer.get("steps") or []),
+                    },
+                )
+            except Exception as exc:  # noqa: BLE001 - 单个子任务失败不拖垮整体
+                results.append({"goal": goal, "answer": f"（子任务失败：{type(exc).__name__}: {exc}）"})
+                yield (
+                    "trace",
+                    {
+                        "node": f"execute[{index}]",
+                        "label": f"失败：{type(exc).__name__}",
+                        "seconds": round(_time.time() - t_sub, 2),
+                    },
+                )
+
+        evidence = "\n\n".join(
+            f"### 子任务 {i}：{r['goal']}\n{r['answer']}" for i, r in enumerate(results, start=1)
+        )
+        user = f"用户问题：{question}\n\n取证材料：\n{evidence}"
+        t_syn = _time.time()
+        yield ("trace", {"node": "synthesize", "label": "汇总为研究报告（流式输出）"})
+
+        from llm.client import stream_chat
+
+        parts: List[str] = []
+        try:
+            for piece in stream_chat(
+                [{"role": "system", "content": SYNTH_PROMPT}, {"role": "user", "content": user}],
+                model=self.model,
+                temperature=0.3,
+            ):
+                parts.append(piece)
+                yield ("token", {"delta": piece})
+        except Exception as exc:  # noqa: BLE001
+            fallback = f"（汇总调用失败：{type(exc).__name__}: {exc}）\n\n{evidence}"
+            parts = [fallback]
+            yield ("token", {"delta": fallback})
+        answer_text = "".join(parts).strip()
+
+        memory_stats = None
+        if self.memory is not None:
+            try:
+                self.memory.record_turn(session_id, question, answer_text)
+                memory_stats = self.memory.stats()
+            except Exception as exc:  # noqa: BLE001
+                print(f"[hybrid] 记忆写入失败：{type(exc).__name__}: {exc}")
+
+        traces.append(self._trace("深思熟虑", "synthesize", "汇总为研究报告", _time.time() - t_syn))
+        yield (
+            "done",
+            {
+                "final_answer": answer_text,
+                "steps": [s for r in results for s in (r.get("steps") or [])],
+                "trace": traces,
+                "memory": memory_stats,
+                "processing_mode": "deliberative",
+                "query_type": state.get("query_type"),
+                "subtasks": [t["goal"] for t in subtasks],
+                "elapsed": round(_time.time() - started, 2),
+                "model": self.model,
+            },
+        )
+
     # ---------- 编排 ----------
     def _build_graph(self):
         from langgraph.graph import END, StateGraph

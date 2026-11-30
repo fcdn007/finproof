@@ -39,3 +39,6 @@ dashscope==1.27.7
 streamlit==1.65.0
 # 链路追踪（Tracing）。用 agent 地址投递（LANGSMITH_AGENT_ID/ENVIRONMENT）需要 >=0.16
 langsmith>=0.16.0
+
+# Web API（前后端分离）：前端在 web/，后端见 backend/
+fastapi>=0.115,<0.140
