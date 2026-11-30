@@ -1,16 +1,19 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { streamChat } from "@/lib/sse";
 import type { AssistantTurn, Mode, Reference, ToolItem, TraceItem } from "@/lib/types";
 import { Answer } from "./Answer";
+import { EmptyState } from "./EmptyState";
 import { TracePanel } from "./Trace";
+import { Rail } from "./Rail";
+import { BoltIcon, BrainIcon, LayersIcon, ResetIcon, SendIcon, SparkIcon, StopIcon } from "./Icons";
 
-const MODES: { value: Mode; label: string; hint: string }[] = [
-  { value: "auto", label: "自动路由", hint: "协调层判断反应式/深思熟虑" },
-  { value: "reactive", label: "反应式", hint: "单步工具循环，最快" },
-  { value: "deliberative", label: "深思熟虑", hint: "拆子任务多步取证，慢但全面" },
-  { value: "rag", label: "固定 RAG", hint: "原流水线，结构化作答" },
+const MODES: { value: Mode; label: string; hint: string; Icon: typeof BoltIcon }[] = [
+  { value: "auto", label: "自动路由", hint: "协调层判定反应式 / 深思熟虑", Icon: SparkIcon },
+  { value: "reactive", label: "反应式", hint: "单步工具循环，最快", Icon: BoltIcon },
+  { value: "deliberative", label: "深思熟虑", hint: "拆子任务多步取证，慢而全", Icon: BrainIcon },
+  { value: "rag", label: "固定 RAG", hint: "原流水线，结构化作答", Icon: LayersIcon },
 ];
 
 export function Chat() {
@@ -20,18 +23,30 @@ export function Chat() {
   const [mode, setMode] = useState<Mode>("auto");
   const [sessionId, setSessionId] = useState("web");
   const [maxTurns, setMaxTurns] = useState(8);
+  const [healthy, setHealthy] = useState<boolean | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    fetch("/api/v1/health")
+      .then((r) => r.json())
+      .then(() => setHealthy(true))
+      .catch(() => setHealthy(false));
+  }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 220;
+    if (nearBottom) bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [turns]);
 
   const patch = (id: string, fn: (t: AssistantTurn) => AssistantTurn) =>
     setTurns((prev) => prev.map((t) => (t.id === id ? fn(t) : t)));
 
-  async function send() {
-    const question = input.trim();
+  async function send(override?: string) {
+    const question = (override ?? input).trim();
     if (!question || busy) return;
     setInput("");
     setBusy(true);
@@ -81,7 +96,9 @@ export function Chat() {
         controller.signal,
       );
     } catch (err: any) {
-      patch(id, (t) => ({ ...t, streaming: false, error: String(err?.message || err) }));
+      if (err?.name !== "AbortError") {
+        patch(id, (t) => ({ ...t, streaming: false, error: String(err?.message || err) }));
+      }
     } finally {
       setBusy(false);
       abortRef.current = null;
@@ -89,136 +106,254 @@ export function Chat() {
     }
   }
 
+  const activeMode = useMemo(() => MODES.find((m) => m.value === mode)!, [mode]);
+
   return (
-    <div className="flex h-screen">
-      <aside className="hidden w-64 shrink-0 flex-col gap-4 border-r border-ink-600 bg-ink-800/40 p-4 lg:flex">
-        <div>
-          <div className="text-lg font-semibold tracking-tight">RAG-cy</div>
-          <div className="mt-0.5 text-xs text-slate-500">财报智能问答 · 三层混合智能体</div>
-        </div>
-
-        <label className="text-xs text-slate-400">
-          处理模式
-          <select
-            value={mode}
-            onChange={(e) => setMode(e.target.value as Mode)}
-            className="mt-1 w-full rounded-md border border-ink-600 bg-ink-900 px-2 py-1.5 text-sm text-slate-200"
-          >
-            {MODES.map((m) => (
-              <option key={m.value} value={m.value}>{m.label} — {m.hint}</option>
-            ))}
-          </select>
-        </label>
-
-        <label className="text-xs text-slate-400">
-          会话 ID（决定记忆隔离）
-          <input
-            value={sessionId}
-            onChange={(e) => setSessionId(e.target.value)}
-            className="mt-1 w-full rounded-md border border-ink-600 bg-ink-900 px-2 py-1.5 text-sm"
-          />
-        </label>
-
-        <label className="text-xs text-slate-400">
-          短期记忆窗口：{maxTurns} 轮
-          <input
-            type="range" min={2} max={20} value={maxTurns}
-            onChange={(e) => setMaxTurns(Number(e.target.value))}
-            className="mt-1 w-full accent-accent"
-          />
-        </label>
-
-        <button
-          onClick={() => { setTurns([]); }}
-          className="mt-auto rounded-md border border-ink-600 px-3 py-2 text-xs text-slate-400 hover:border-rose-500/60 hover:text-rose-300"
-        >
-          清空当前对话
-        </button>
-      </aside>
-
-      <main className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between border-b border-ink-600 px-6 py-3">
-          <div className="text-sm text-slate-400">
-            会话 <span className="text-slate-200">{sessionId}</span> · 模式{" "}
-            <span className="text-accent">{MODES.find((m) => m.value === mode)?.label}</span>
+    <div className="flex h-dvh flex-col">
+      {/* 顶栏 */}
+      <header className="sticky top-0 z-20 border-b border-white/[0.06] bg-[#070a0f]/70 backdrop-blur-xl">
+        <div className="mx-auto flex h-14 max-w-6xl items-center gap-4 px-4 sm:px-6">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-teal-300 to-sky-400 text-[13px] font-bold text-[#04121a]">
+              R
+            </div>
+            <div className="leading-none">
+              <div className="text-[14px] font-semibold tracking-tight text-white">RAG-cy</div>
+              <div className="mt-1 text-[10.5px] text-slate-500">财报智能问答</div>
+            </div>
           </div>
-          {busy && (
-            <button
-              onClick={() => abortRef.current?.abort()}
-              className="rounded-md border border-rose-500/50 px-3 py-1 text-xs text-rose-300"
-            >
-              停止生成
-            </button>
-          )}
-        </header>
+          <div className="mx-1 h-5 w-px bg-white/10" />
+          <Rail />
+          <div className="ml-auto flex items-center gap-3">
+            <div className="hidden items-center gap-1.5 text-[11px] text-slate-500 sm:flex">
+              <span
+                className={
+                  "h-1.5 w-1.5 rounded-full " +
+                  (healthy === null ? "bg-slate-600" : healthy ? "bg-teal-400 dot-pulse" : "bg-rose-400")
+                }
+              />
+              {healthy === null ? "连接中" : healthy ? "API 正常" : "API 不可用"}
+            </div>
+          </div>
+        </div>
+      </header>
 
-        <div className="flex-1 overflow-y-auto px-6 py-6">
-          <div className="mx-auto max-w-3xl space-y-6">
-            {turns.length === 0 && (
-              <div className="mt-24 text-center text-slate-500">
-                <div className="text-base text-slate-300">问点什么，比如</div>
-                <div className="mt-3 space-y-1 text-sm">
-                  <div>中芯国际 2024 年营业收入是多少？</div>
-                  <div>分析 2024 年盈利能力变化及原因，并结合产能利用率说明</div>
-                </div>
-              </div>
-            )}
+      <div className="mx-auto flex w-full max-w-6xl flex-1 overflow-hidden">
+        {/* 设置侧栏 */}
+        <aside className="hidden w-60 shrink-0 flex-col gap-5 border-r border-white/[0.06] px-4 py-5 lg:flex">
+          <section>
+            <Label>处理模式</Label>
+            <div className="mt-2 space-y-1">
+              {MODES.map(({ value, label, hint, Icon }) => (
+                <button
+                  key={value}
+                  onClick={() => setMode(value)}
+                  className={
+                    "flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition " +
+                    (mode === value
+                      ? "bg-white/[0.07] text-white ring-1 ring-white/10"
+                      : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200")
+                  }
+                >
+                  <Icon size={13} className={"mt-[3px] " + (mode === value ? "text-teal-300" : "text-slate-500")} />
+                  <span className="min-w-0">
+                    <span className="block text-[12.5px]">{label}</span>
+                    <span className="block text-[10.5px] leading-tight text-slate-500">{hint}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
 
-            {turns.map((t) => (
-              <div key={t.id} className="space-y-3">
-                <div className="flex justify-end">
-                  <div className="max-w-[80%] rounded-2xl rounded-br-sm bg-accent-soft px-4 py-2 text-[15px] text-white">
-                    {t.question}
-                  </div>
-                </div>
-                <div className="rounded-2xl rounded-bl-sm border border-ink-600 bg-ink-800/50 px-4 py-3">
-                  {t.error ? (
-                    <div className="text-sm text-rose-300">出错：{t.error}</div>
-                  ) : (
-                    <>
-                      <Answer text={t.answer} references={t.references} />
-                      {t.streaming && <span className="ml-0.5 inline-block h-4 w-2 animate-pulse bg-accent align-middle" />}
-                      <TracePanel trace={t.trace} tools={t.tools} />
-                      <div className="mt-2 flex flex-wrap gap-3 text-[11px] text-slate-500">
-                        {t.processingMode && <span>链路 {t.processingMode}</span>}
-                        {t.queryType && <span>题型 {t.queryType}</span>}
-                        {t.elapsed !== undefined && <span>{t.elapsed}s</span>}
-                        {t.model && <span>{t.model}</span>}
-                        {t.memory && typeof t.memory.tokens_saved === "number" && (
-                          <span>记忆省 {t.memory.tokens_saved} tokens</span>
+          <section>
+            <Label>会话</Label>
+            <input
+              value={sessionId}
+              onChange={(e) => setSessionId(e.target.value)}
+              className="mt-2 w-full rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[12.5px] text-slate-200 outline-none transition focus:border-teal-300/40 focus:bg-white/[0.06]"
+            />
+            <p className="mt-1.5 text-[10.5px] leading-relaxed text-slate-600">相同 ID 共享短期窗口与长期记忆</p>
+          </section>
+
+          <section>
+            <Label>
+              短期窗口 <span className="text-slate-600">{maxTurns} 轮</span>
+            </Label>
+            <input
+              type="range" min={2} max={20} value={maxTurns}
+              onChange={(e) => setMaxTurns(Number(e.target.value))}
+              className="mt-2.5 w-full accent-teal-300"
+            />
+          </section>
+
+          <button
+            onClick={() => setTurns([])}
+            className="mt-auto flex items-center justify-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-2 text-[11.5px] text-slate-500 transition hover:border-rose-400/40 hover:text-rose-300"
+          >
+            <ResetIcon size={12} /> 清空对话
+          </button>
+        </aside>
+
+        {/* 主区 */}
+        <main className="flex min-w-0 flex-1 flex-col">
+          <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
+            <div className="mx-auto max-w-3xl">
+              {turns.length === 0 && <EmptyState onPick={(q) => setInput(q)} />}
+
+              <div className="space-y-7">
+                {turns.map((t) => (
+                  <div key={t.id} className="rise">
+                    {/* 用户 */}
+                    <div className="flex justify-end">
+                      <div className="max-w-[85%] rounded-2xl rounded-br-md bg-gradient-to-br from-teal-300/90 to-sky-400/90 px-3.5 py-2 text-[14px] leading-relaxed text-[#04121a] shadow-[0_8px_24px_-14px_rgba(56,189,248,0.8)]">
+                        {t.question}
+                      </div>
+                    </div>
+
+                    {/* 助手 */}
+                    <div className="mt-3 flex gap-3">
+                      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/[0.06] ring-1 ring-white/10">
+                        <SparkIcon size={13} className="text-teal-200" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        {t.error ? (
+                          <div className="rounded-xl border border-rose-400/25 bg-rose-400/[0.06] px-3.5 py-2.5 text-[13px] text-rose-200">
+                            出错：{t.error}
+                          </div>
+                        ) : t.answer ? (
+                          <>
+                            <Answer text={t.answer} references={t.references} />
+                            {t.streaming && <span className="caret" />}
+                          </>
+                        ) : (
+                          <div className="space-y-2 pt-1">
+                            <div className="h-3 w-40 rounded shimmer" />
+                            <div className="h-3 w-64 rounded shimmer" />
+                          </div>
+                        )}
+
+                        {!t.error && <TracePanel trace={t.trace} tools={t.tools} />}
+
+                        {(t.processingMode || t.elapsed !== undefined || t.memory) && (
+                          <div className="mt-2 flex flex-wrap items-center gap-2 text-[10.5px] text-slate-600">
+                            {t.processingMode && (
+                              <span className="rounded border border-white/[0.07] px-1.5 py-0.5">{t.processingMode}</span>
+                            )}
+                            {t.queryType && <span className="text-slate-600">{t.queryType}</span>}
+                            {t.elapsed !== undefined && <span className="font-mono">{t.elapsed}s</span>}
+                            {typeof t.memory?.tokens_saved === "number" && Number(t.memory.tokens_saved) > 0 && (
+                              <span className="text-teal-400/60">记忆省 {String(t.memory.tokens_saved)} tok</span>
+                            )}
+                          </div>
                         )}
                       </div>
-                    </>
-                  )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div ref={bottomRef} className="h-4" />
+            </div>
+          </div>
+
+          {/* 移动端设置 */}
+          <details className="border-t border-white/[0.06] bg-white/[0.015] px-4 py-2 lg:hidden">
+            <summary className="flex cursor-pointer list-none items-center gap-2 text-[11.5px] text-slate-500">
+              <activeMode.Icon size={11} className="text-teal-300" />
+              {activeMode.label}
+              <span className="text-slate-600">·</span>
+              <span className="font-mono text-[10.5px]">{sessionId}</span>
+              <span className="ml-auto text-slate-600">设置</span>
+            </summary>
+            <div className="mt-2.5 space-y-2.5">
+              <div className="flex flex-wrap gap-1.5">
+                {MODES.map(({ value, label, Icon }) => (
+                  <button
+                    key={value}
+                    onClick={() => setMode(value)}
+                    className={
+                      "flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition " +
+                      (mode === value ? "bg-white/[0.09] text-white ring-1 ring-white/10" : "text-slate-500")
+                    }
+                  >
+                    <Icon size={10} className={mode === value ? "text-teal-300" : "text-slate-600"} />
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  value={sessionId}
+                  onChange={(e) => setSessionId(e.target.value)}
+                  className="flex-1 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[12px] text-slate-200 outline-none focus:border-teal-300/40"
+                />
+                <span className="text-[10.5px] text-slate-600">窗口 {maxTurns} 轮</span>
+                <input
+                  type="range" min={2} max={20} value={maxTurns}
+                  onChange={(e) => setMaxTurns(Number(e.target.value))}
+                  className="w-24 accent-teal-300"
+                />
+              </div>
+            </div>
+          </details>
+
+          {/* 输入区 */}
+          <div className="border-t border-white/[0.06] bg-[#070a0f]/60 px-4 py-3.5 backdrop-blur-xl sm:px-6">
+            <div className="mx-auto max-w-3xl">
+              <div className="surface-strong rounded-2xl p-1.5 transition focus-within:border-teal-300/30 focus-within:ring-1 focus-within:ring-teal-300/20">
+                <textarea
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      send();
+                    }
+                  }}
+                  rows={2}
+                  placeholder="问点什么…  Enter 发送，Shift + Enter 换行"
+                  className="max-h-40 min-h-[46px] w-full resize-none bg-transparent px-3 py-2 text-[14px] leading-relaxed text-slate-100 outline-none placeholder:text-slate-600"
+                />
+                <div className="flex items-center gap-2 px-2 pb-1">
+                  <span className="flex items-center gap-1 rounded-full bg-white/[0.05] px-2 py-1 text-[10.5px] text-slate-400 ring-1 ring-white/[0.06]">
+                    <activeMode.Icon size={10} className="text-teal-300" />
+                    {activeMode.label}
+                  </span>
+                  <span className="text-[10.5px] text-slate-600">{sessionId}</span>
+                  <div className="ml-auto flex items-center gap-2">
+                    {busy ? (
+                      <button
+                        onClick={() => abortRef.current?.abort()}
+                        className="flex items-center gap-1.5 rounded-lg border border-rose-400/30 px-2.5 py-1.5 text-[11.5px] text-rose-300 transition hover:bg-rose-400/10"
+                      >
+                        <StopIcon size={11} /> 停止
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => send()}
+                        disabled={!input.trim()}
+                        className="accent-btn flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition"
+                      >
+                        <SendIcon size={12} /> 发送
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
-            ))}
-            <div ref={bottomRef} />
+              <p className="mt-2 text-center text-[10px] text-slate-600">
+                回答基于知识库检索，数值均附 PDF 页码；模型可能出错，请以原文为准
+              </p>
+            </div>
           </div>
-        </div>
+        </main>
+      </div>
+    </div>
+  );
+}
 
-        <div className="border-t border-ink-600 px-6 py-4">
-          <div className="mx-auto flex max-w-3xl items-end gap-3">
-            <textarea
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
-              }}
-              rows={2}
-              placeholder="输入问题，Enter 发送，Shift+Enter 换行"
-              className="min-h-[52px] flex-1 resize-none rounded-xl border border-ink-600 bg-ink-800 px-4 py-3 text-[15px] outline-none focus:border-accent"
-            />
-            <button
-              onClick={send}
-              disabled={busy || !input.trim()}
-              className="h-[52px] rounded-xl bg-accent px-5 text-sm font-medium text-ink-900 disabled:opacity-40"
-            >
-              {busy ? "生成中" : "发送"}
-            </button>
-          </div>
-        </div>
-      </main>
+function Label({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between text-[10.5px] font-medium uppercase tracking-wider text-slate-600">
+      {children}
     </div>
   );
 }
