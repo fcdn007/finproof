@@ -244,6 +244,9 @@ python main.py eval build --sample 150
 python main.py eval run --config bm25 --config hybrid
 # 显式 --langsmith 即视为要上传：只需 LANGSMITH_API_KEY（不需要 LANGCHAIN_TRACING_V2）
 python main.py eval run --eval-set data/stock_data/evaluation/eval_set_40.json --langsmith
+# --ls-experiment：每个配置各建一个 LangSmith Experiment（产生 runs + hit@k/mrr feedback，仪表板才有图）
+python main.py eval run --eval-set data/stock_data/evaluation/eval_set_40.json \
+    --config bm25 --config hybrid_doc2query --ls-experiment
 ```
 
 `skill list` 的典型输出：

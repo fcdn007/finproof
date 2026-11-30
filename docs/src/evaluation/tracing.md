@@ -1,7 +1,7 @@
 # tracing.py 分析报告
 
 > 面向：要把本地评测结果同步到 LangSmith、或要排查「为什么加了 `--langsmith` 却什么都没上传」的开发者。
-> 覆盖：`src/evaluation/tracing.py`（78 行）
+> 覆盖：`src/evaluation/tracing.py`（177 行）
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -177,3 +177,20 @@ else:
 ```
 
 > 反例：只 `export LANGSMITH_API_KEY=...` 而不设 `LANGCHAIN_TRACING_V2`，`--langsmith` 会打印「未启用…跳过上报」并返回 `None`——这是设计行为，不是 bug；要强制上传只能用 Python 调 `force=True`。
+
+## 附：`push_experiment()` —— 让仪表板有图
+
+`push_eval_report()` 只写数据集样本（examples），**不产生 runs/feedback**，所以仪表板里点开是空的。
+`push_experiment()`（`:84–177`）用 `langsmith.evaluate()` 把每条样本的检索结果记成 run，并把
+`hit@1 / hit@3 / hit@5 / mrr` 记成 feedback：
+
+```python
+push_experiment(items, config_name="bm25", top_k=10)   # items 来自 load_eval_set()["items"]
+```
+
+- 数据集不存在时按 `items` 现建；已存在则复用（不会重复写 example）。
+- `target()` 调 `EvalRunner._retrieve(config_name, company, question)`；样本缺 `company` 时退回到库内唯一公司名（`:118–121`）。
+- 实验名形如 `ragcy-retrieval-<config>-<mmdd-HHMM>-<hash>`，附 `metadata={"config", "top_k"}`，便于在仪表板按 config 分组。
+- CLI 入口：`main.py eval run … --ls-experiment`，对每个 `--config` 各建一个实验。
+
+对应的仪表板建法：**Datasets → Feedback score → hit@1 / hit@5 / mrr**（不要选 Tracing 源：本项目没有 agent environment，也没有打点 runs）。

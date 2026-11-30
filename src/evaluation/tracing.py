@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import os
+import time
+from pathlib import Path
 from typing import Dict, List, Optional
 
 DATASET_PREFIX = "ragcy-retrieval-eval"
@@ -77,3 +79,99 @@ def push_eval_report(
         print(f"[langsmith] 数据集 {name} 已创建；配置 {config_name} 指标：{metrics}")
     print(f"[langsmith] 数据集名：{name}（数据集 id={dataset.id}）")
     return name
+
+
+def push_experiment(
+    eval_items: List[Dict],
+    config_name: str = "bm25",
+    top_k: int = 10,
+    dataset_name: str = "",
+    experiment_prefix: str = "ragcy-retrieval",
+    max_concurrency: int = 2,
+) -> Optional[str]:
+    """把一次检索评测跑成 LangSmith **Experiment**（产生 runs + feedback）。
+
+    ``push_eval_report`` 只写数据集样本（examples），仪表板里点开是空的；
+    仪表板要出图，图表的数据源得能读到 runs/feedback。这个函数用
+    ``langsmith.evaluate`` 把每条样本的检索结果记成 run，并把
+    hit@1 / hit@3 / hit@5 / mrr 记成 feedback，于是可以在
+    「Dashboards → 数据源选 Datasets → 指标选 Feedback score」里按实验对比。
+    """
+    if not os.getenv("LANGSMITH_API_KEY"):
+        print("[langsmith] 缺少 LANGSMITH_API_KEY，跳过实验上报。")
+        return None
+
+    try:
+        from langsmith import evaluate  # 延迟导入
+    except ImportError as exc:  # pragma: no cover
+        raise RuntimeError("未安装 langsmith，无法上报实验。") from exc
+
+    from evaluation import metrics as M
+    from evaluation.runner import EvalRunner
+
+    client = _client()
+    name = dataset_name or f"{DATASET_PREFIX}-{time.strftime('%Y-%m-%d')}"
+
+    # 数据集必须存在且有样本：没有就用 eval_items 现建
+    datasets = list(client.list_datasets(dataset_name=name))
+    if datasets:
+        dataset = datasets[0]
+        existing = len(list(client.list_examples(dataset_id=dataset.id, limit=1000)))
+    else:
+        dataset = client.create_dataset(dataset_name=name, description="RAG-cy 检索效果评测集")
+        existing = 0
+    def _gold_of(item: Dict):
+        if item.get("gold"):
+            return item["gold"][0], item["gold"][1]
+        return item.get("gold_sha1", ""), item.get("gold_page", -1)
+
+    if existing == 0:
+        for item in eval_items:
+            sha1, page = _gold_of(item)
+            client.create_example(
+                dataset_id=dataset.id,
+                inputs={"question": item["question"], "company": item.get("company") or ""},
+                outputs={"gold_sha1": sha1, "gold_page": page},
+            )
+
+    runner = EvalRunner(top_n=top_k)
+    # 数据集里的样本可能只存了 question（早期 push_eval_report 写入口径），
+    # 缺 company 时退回到库里唯一的公司名，避免 retrieve_by_company_name 直接抛错。
+    _companies = sorted(p.stem for p in Path(runner.documents_dir).glob("*.json"))
+    _fallback_company = _companies[0] if len(_companies) == 1 else ""
+
+    def target(inputs: Dict) -> Dict:
+        company = inputs.get("company") or _fallback_company
+        docs = runner._retrieve(config_name, company, inputs["question"])
+        return {"retrieved": [f"{k[0]}#{k[1]}" for k in (M.page_key(d) for d in docs)]}
+
+    def _gold(example) -> str:
+        g = example.outputs or {}
+        return f"{g.get('gold_sha1')}#{g.get('gold_page')}"
+
+    def make_hit(k: int):
+        def _eval(run, example):  # noqa: ANN001
+            got = (run.outputs or {}).get("retrieved") or []
+            return {"key": f"hit@{k}", "score": 1.0 if _gold(example) in got[:k] else 0.0}
+
+        return _eval
+
+    def _mrr(run, example):  # noqa: ANN001
+        got = (run.outputs or {}).get("retrieved") or []
+        gold = _gold(example)
+        rank = got.index(gold) + 1 if gold in got else None
+        return {"key": "mrr", "score": (1.0 / rank) if rank else 0.0}
+
+    stamp = time.strftime("%m%d-%H%M")
+    results = evaluate(
+        target,
+        data=name,
+        evaluators=[make_hit(1), make_hit(3), make_hit(5), _mrr],
+        experiment_prefix=f"{experiment_prefix}-{config_name}-{stamp}",
+        metadata={"config": config_name, "top_k": top_k},
+        max_concurrency=max_concurrency,
+        client=client,
+    )
+    exp = getattr(results, "experiment_name", None) or getattr(results, "_experiment_name", "") or "?"
+    print(f"[langsmith] 实验已创建：{exp}（数据集 {name}，配置 {config_name}）")
+    return exp

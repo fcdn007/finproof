@@ -497,9 +497,12 @@ def eval_build(sample, seed, per_chunk):
 @click.option('--top-k', default=10, show_default=True, help='每条返回多少结果')
 @click.option('--with-rerank', is_flag=True, help='额外跑带 LLM 重排的配置（每条约 1 秒）')
 @click.option('--langsmith', is_flag=True, help='把结果上报 LangSmith（需 LANGSMITH_API_KEY）')
-def eval_run(eval_set_path, config_names, top_k, with_rerank, langsmith):
+@click.option('--ls-experiment', is_flag=True,
+              help='把每个配置跑成 LangSmith Experiment（产生 runs + hit@k/mrr feedback，仪表板才有图）')
+def eval_run(eval_set_path, config_names, top_k, with_rerank, langsmith, ls_experiment):
     """在某份评测集上跑检索配置，输出对比报告。"""
     from evaluation import EvalRunner, load_eval_set, push_eval_report
+    from evaluation.tracing import push_experiment
 
     from evaluation.dataset import DEFAULT_EVAL_DIR
 
@@ -523,6 +526,10 @@ def eval_run(eval_set_path, config_names, top_k, with_rerank, langsmith):
     if langsmith:
         # 显式传 --langsmith 即视为用户要上传：不再要求额外设置 LANGCHAIN_TRACING_V2
         push_eval_report(report, force=True)
+    if ls_experiment:
+        # 每个配置单独一个 Experiment，仪表板里可按实验对比 hit@k / mrr
+        for name in names:
+            push_experiment(items, config_name=name, top_k=top_k)
 
 
 @cli.command('agent')
