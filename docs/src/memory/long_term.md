@@ -165,6 +165,8 @@ build_context(question) → search(question, top_k=3)
 9. **LIKE 回退不可靠**：`query[:40]`、`%`/`_` 未转义、不分词、`score` 全 0。
 10. **SQLite 连接默认 `check_same_thread=True`**：跨线程复用会 `ProgrammingError`；本模块无锁。
 11. **`index_turns` 不去重**：同一 session 重放写两遍，`count()` 虚高。
+12. ✅（已修复）**时间戳必须是 epoch 毫秒**：原先直接写 `time.time()`（秒级 float），`json.dumps` 会输出 `1.7960431035e+09` 这种科学计数法，ES 的 `date` 字段解析失败并返回 400 → 实测 4 条只落 1 条。现在统一走 `_epoch_millis()`（35）：秒级 float 自动 ×1000，字符串走 `datetime.fromisoformat`，`MemoryHit.ts` 读回时再 ÷1000 还原成秒。
+13. ✅（已修复）**bulk 的逐条错误会被 HTTP 200 掩盖**：ES 的 `_bulk` 即使全部条目失败也回 200，原实现只判 HTTP 状态码，数据静默丢失且 `index_turns` 仍返回 `count`。现在 `_bulk_ok()`（224）统计 `items[*].index.status`，成功数不足时打印 `[记忆] ES 写入部分失败：成功 N/M 条；示例原因：…`，并返回真实成功数。
 
 ## 7. 最小使用示例
 

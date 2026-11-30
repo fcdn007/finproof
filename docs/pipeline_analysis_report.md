@@ -380,6 +380,8 @@ parse_pdf_reports → PDFParser(docling) → 01_parsed_reports/*.json
 
 token 账本：第 2 轮 `tokens_naive=33 / tokens_injected=24`，省 27%（`MemoryManager.stats()` 的 `saved_ratio`）；窗口越大、折叠越多，节省比例越明显。
 
+> 🔧 **接上真 ES 后立刻踩到的两个 bug（已修）**：① ES `date` 字段不吃秒级 float 的科学计数法（`time.time()` → `1.7960431035e+09`），4 条 bulk 只成功 1 条；改成 `_epoch_millis()` 统一写毫秒、读回时 ÷1000。② ES 的 `_bulk` 即使逐条失败也返回 HTTP 200，原实现只看状态码 → 数据静默丢失；新增 `_bulk_ok()` 统计 `items[*].index.status` 并在不足时打印原因。实测修复后 `indexed=4 / count=4`，「毛利率」能召回 2 条（IK 生效）。
+
 会话状态落 `data/stock_data/memory/sessions/<id>.json`（含公司侧车 `<id>.meta.json`），长期库落 `data/stock_data/memory/long_term.db`，均已在 `.gitignore` 中忽略。
 
 ### 6.24 ✅（本次新增）自动化评估流水线：Hit Rate / MRR 怎么算、以及一个反直觉结论

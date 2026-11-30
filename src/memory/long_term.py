@@ -17,6 +17,7 @@ import json
 import os
 import sqlite3
 import time
+from datetime import datetime
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
@@ -30,6 +31,25 @@ DEFAULT_INDEX = os.getenv("RAGCY_MEMORY_INDEX", "ragcy_memory")
 DEFAULT_SQLITE_PATH = (
     Path(__file__).resolve().parents[2] / "data" / "stock_data" / "memory" / "long_term.db"
 )
+
+def _epoch_millis(value) -> int:
+    """把各种时间表示归一成 ES ``date`` 能直接吃的 epoch 毫秒。
+
+    ``time.time()`` 是秒级 float，``json.dumps`` 会写成 ``1.7960431035e+09`` 这种
+    科学计数法，ES 的 ``date`` 解析器会直接 400 掉整条文档（实测踩过）。
+    """
+    if isinstance(value, datetime):
+        return int(value.timestamp() * 1000)
+    if isinstance(value, (int, float)):
+        v = float(value)
+        return int(v * 1000) if v < 1e11 else int(v)  # <1e11 视为秒，否则视为毫秒
+    if isinstance(value, str):
+        try:
+            return int(datetime.fromisoformat(value).timestamp() * 1000)
+        except ValueError:
+            pass
+    return int(time.time() * 1000)
+
 
 _IK_MAPPING = {
     "mappings": {
@@ -174,7 +194,7 @@ class ElasticsearchMemoryStore(MemoryStore):
             doc = {
                 "session_id": session_id,
                 "turn_id": turn.get("turn_id") or f"{session_id}-{int(time.time() * 1000)}-{count}",
-                "ts": turn.get("ts") or time.time(),
+                "ts": _epoch_millis(turn.get("ts")),
                 "role": turn.get("role", "user"),
                 "kind": turn.get("kind", "turn"),
                 "company": turn.get("company", ""),
@@ -196,8 +216,24 @@ class ElasticsearchMemoryStore(MemoryStore):
         )
         if res.status_code >= 300:
             raise RuntimeError(f"ES 写入失败: HTTP {res.status_code} {res.text[:200]}")
-        res = requests.post(f"{self.url}/{self.index}/_refresh", timeout=self.timeout)
-        return count
+        written = self._bulk_ok(res, count)
+        requests.post(f"{self.url}/{self.index}/_refresh", timeout=self.timeout)
+        return written
+
+    @staticmethod
+    def _bulk_ok(res, expected: int) -> int:
+        """统计 bulk 真正写入成功的条数；有失败就打印原因（ES 的 bulk 即使全失败也回 200）。"""
+        try:
+            payload = res.json()
+        except ValueError:
+            return 0
+        items = [it.get("index", {}) for it in payload.get("items") or []]
+        ok = sum(1 for it in items if int(it.get("status") or 0) < 300)
+        if expected and ok < expected:
+            first = next((it for it in items if int(it.get("status") or 0) >= 300), {})
+            reason = (first.get("error") or {}).get("reason", "")
+            print(f"[记忆] ES 写入部分失败：成功 {ok}/{expected} 条；示例原因：{reason[:160]}")
+        return ok
 
     # ---------- 检索 ----------
     def search(self, query: str, session_id: Optional[str] = None, top_k: int = 5) -> List[MemoryHit]:
@@ -227,7 +263,7 @@ class ElasticsearchMemoryStore(MemoryStore):
                     score=float(hit.get("_score") or 0.0),
                     session_id=src.get("session_id", ""),
                     role=src.get("role", ""),
-                    ts=float(src.get("ts") or 0.0),
+                    ts=float(src.get("ts") or 0) / 1000.0,  # ES 存毫秒，对外统一秒
                     meta={"kind": src.get("kind", "turn")},
                 )
             )
