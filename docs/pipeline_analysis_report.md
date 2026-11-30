@@ -1,8 +1,8 @@
 # pipeline.py 分析报告 · 快速上手指南
 
 > 面向：需要快速理解本项目「PDF 年报 → RAG 问答」流水线、并能动手运行/修改的开发者。
-> 覆盖：`src/pipeline.py`（主调度器，**667 行**）及其调用的上下游模块、CLI、配置、数据流、密钥依赖，以及 review 发现的缺陷与当前修复状态（见 §6）。
-> 最后更新：2026-11-30，目录重构为 `src/` 子包（parsing / chunking / indexing / retrieval / llm / qa / knowledge / tables），CLI 移入 `src/cli.py`；新增「切片版本 A/B 对比」（`src/knowledge/versioning.py`）并补齐 §5 / §6.22 / §9。
+> 覆盖：`src/pipeline.py`（主调度器，**713 行**）及其调用的上下游模块、CLI、配置、数据流、密钥依赖，以及 review 发现的缺陷与当前修复状态（见 §6）。
+> 最后更新：2026-11-30，新增**三层混合智能体**（`src/agent/graph.py`，LangGraph 编排：协调层路由 + 反应式快答 + 深思熟虑多步研究），见 §6.26 / §6.27；此前已完成目录重构（`src/` 子包 + `src/cli.py`）、切片版本 A/B 对比、分级记忆与自动化评估。
 
 ---
 
@@ -198,7 +198,7 @@ parse_pdf_reports → PDFParser(docling) → 01_parsed_reports/*.json
 | `kb-version create/list/compare` | `src.versioning.ChunkVersionManager`（不进 Pipeline） | ✅ 新增。切片版本管理：`create <id> --chunk-size/--chunk-overlap [--build-vector]` 生成快照；`list` 列出；`compare <A> <B> [--top-k] [--company] [--mode bm25\|hybrid] [--skip-retrieval]` 输出统计 + 检索差异报告到 `databases/versions/comparisons/` |
 | `chat` | `Pipeline.answer_conversation` + `MemoryManager` | ✅ 新增。多轮对话（分级记忆）：`--session/--company/--kind/--max-turns/--max-tokens/--long-term-k/--memory-backend [auto\|es\|sqlite]/--no-summary`，交互式 REPL，每轮打印「窗口 / 折叠 / 注入 token（朴素全量约 N）」与引用 |
 | `eval build` | `evaluation.dataset.build_eval_set` | ✅ 新增。从 Doc2Query 问题分层抽样构建评估集（`--sample/--seed/--per-chunk/--company`），gold 为来源页 `(sha1, page)` |
-| `agent <question>` | `Pipeline.ask_agent` → `agent.FinancialAgent` | ✅ 新增。Agent 自主规划提问：由模型自己决定调用检索 / 完整问答 / 对比 / 元信息 / 记忆召回 / 体检工具（`--session`、`--model`、`--max-steps`、`--memory-backend`），逐步打印工具轨迹 |
+| `agent <question>` | `Pipeline.ask_agent` → `agent.HybridAgent`（LangGraph 三层编排） | ✅ 新增。`--mode auto|reactive|deliberative`：auto 由协调层判定走快路还是慢路；reactive 强制 1–3 次工具调用即答；deliberative 强制拆子任务 → 逐个取证 → 汇总研究报告。另有 `--session`、`--model`、`--max-steps`、`--memory-backend`，逐节点打印执行轨迹 |
 | `eval run` | `evaluation.runner.EvalRunner` | ✅ 新增。多配置对比 Hit@k / MRR / NDCG / Recall（`--config` 可重复、`--top-k`、`--with-rerank`、`--langsmith`），报告落 `data/stock_data/evaluation/reports/` |
 
 > 所有命令的数据根目录已从 `Path.cwd()` 改为 `here()/"data"/"stock_data"`（`src/cli.py:10` `_data_root()`），修复了从项目根目录运行时找不到 `subset.csv` 的问题。
@@ -424,7 +424,7 @@ src/
 **实现**（新增 `src/agent/`，共 462 行）：
 - `src/agent/tools.py`：把既有能力包装成 6 个工具 —— `search_reports`（混合检索，返回带页码片段）、`answer_question`（跑完整 RAG）、`compare_companies`、`list_knowledge_base`、`recall_memory`、`knowledge_health`。每个工具用 `wrap()` 兜住异常，失败也返回 `{"error": …}` 而不是中断循环。
 - `src/agent/planner.py`：走 DashScope 的 OpenAI 兼容端点（`https://dashscope.aliyuncs.com/compatible-mode/v1`）做 function calling，不引入 langchain / qwen-agent。循环最多 `max_steps` 步，工具结果以 `role="tool"` 回填。
-- 入口：`src/pipeline.py:612 ask_agent()`、`src/cli.py:396 agent` 命令、`app_streamlit.py` 侧栏「🤖 Agent 自主规划 / 📚 固定 RAG 流水线」切换 + 实时轨迹展开。
+- 入口：`Pipeline.ask_agent(mode=...)`、`src/cli.py` 的 `agent --mode` 命令、`app_streamlit.py` 侧栏四档切换（Agent 自动 / 反应式 / 深思熟虑 / 固定流水线）+ 三层执行轨迹展开。
 
 **三个必须靠真实运行才暴露的问题**（都已修）：
 1. **工具报错后模型改用训练记忆编造**：第一次 `search_reports` 因参数错误（`RunConfig` 没有 `reranking_model`）失败，模型直接答「2024 年报尚未发布，最新只到 2023 年 453.06 亿」——把自带预训练知识当成知识库在答。修法三件套：system prompt 写明「严禁用训练记忆代替知识库内容」、工具结果含 `error` 时追加 system 提醒要求修正参数重试、**所有**工具调用都失败时用「知识库检索失败」覆盖最终答案。
@@ -432,6 +432,31 @@ src/
 3. **口径串台**：问「2024 年毛利率」，检索首位命中研报里的「4Q24 毛利率 22.6%」，模型把单季当全年。修法：prompt 增加口径核对规则（4Q24 ≠ 2024 全年、美元 ≠ 人民币），并要求 `search_reports` 片段不足以支撑结论时改用 `answer_question` 再问一遍。修后实测：「2024 年毛利率」→ 先 `search_reports`（0.31s）再 `answer_question`（74.86s）→ **18.6%**（全年口径），与研报的 4Q24 22.6% 区分开。
 
 **性能取舍**：`ToolBox` 的检索器刻意关掉 LLM 重排——重排是串行单条调用，28 条候选实测 77 秒，而 Agent 只把片段当证据读，关掉后检索降到 0.3 秒。重排的价值保留在 `answer_question` 工具内部（走完整流水线）。
+
+### 6.27 ✅（本次新增）三层混合智能体：协调层动态切换「快路 / 慢路」
+
+**动机**：6.26 的反应式 Agent 对所有问题都用同一种节奏——简单事实题浪费在工具循环里，复杂分析题又因为 `max_steps` 截断而答得浅。参考 `reference/10-Agent的自主规划与工具开发/CASE-投顾AI助手（混合式）/hybrid_wealth_advisor_langgraph.py`（`WealthAdvisorState` 里 `query_type: Literal["emergency","informational","analytical"]` 与 `processing_mode: Literal["reactive","deliberative"]` 两个字段），本项目用 LangGraph 把 Agent 拆成三层。
+
+**架构**（新增 `src/agent/graph.py`，264 行）：
+
+```
+assess（协调层：1 次 JSON 调用判定 query_type / processing_mode）
+  ├─ reactive ────────────────────────────────────────► END      快：1–3 次工具调用
+  └─ deliberative ─► plan（拆 2–3 个子任务）─► execute（逐个取证）─► synthesize（汇总报告）─► END
+```
+
+- **协调层** `assess`：只输出 `{"query_type","processing_mode","reason"}`；判定口径写死在提示词里——单指标取值 / 口径解释 / 库元信息 → `reactive`，跨报告交叉验证 / 归因 / 趋势 / 投资判断 → `deliberative`。用户显式指定 `--mode` 时跳过这次 LLM 调用。
+- **反应式** 直接复用 6.26 的 `FinancialAgent`（工具集、提示词、记忆注入都不变）。
+- **深思熟虑**：`plan` 拆子任务 → `execute` 让每个子任务各跑一次完整 ReAct 循环（`record_memory=False`，记忆只在主问题记一条）→ `synthesize` 把三份取证件汇总成「## 结论 / ## 数据支撑 / ## 口径与风险 / ## 数据缺口」四段式报告，并硬性要求「只用材料里出现过的数字」。
+
+**实测**：
+- 简单题「中芯国际2024年营业收入是多少？」→ 协调层判定 `reactive / informational`，1 次工具调用，**6.95 秒**，答案 577.96 亿元（华泰 p9 + 中原 p2 双源）。
+- 复杂题「分析中芯国际2024年盈利能力的变化及原因，并结合产能利用率说明」→ 判定 `deliberative / analytical`，自动拆出 3 个子任务（利润表三项指标 / 年度产能利用率 / 管理层讨论的毛利率归因），逐个子任务耗时 134s / 122s / 116s，汇总 18s，产出一份带口径说明与 7 条数据缺口的报告，结论「归母净利润同比 −23.3%、毛利率 −3.3pct，产能利用率虽升 3pct 但被折旧与产品结构抵消」——这些数字全部来自检索到的页码，不是模型记忆。
+
+**实现时踩到的坑**：节点返回 `"trace": [...]` 会**整体覆盖** `state["trace"]`，导致协调层的判定记录在后续节点消失（第一版只有「反应式」一条轨迹）。修法是每个节点都 `list(state.get("trace") or []) + [新条目]`。另一处是 `graph.stream()` 默认 `updates` 模式，必须逐块 `final.update(update)` 累积，否则拿不到最终答案。
+
+**代价**：深思熟虑一次提问约 6 分钟、十几个 LLM 调用（大部分耗在子任务里的 `answer_question`）。因此默认 `mode=auto`，只有协调层判定为分析型才走慢路；界面与 CLI 都允许强制指定。
+
 
 **实测三例**：①「知识库里有哪些公司？各有几份报告？」→ 1 次 `list_knowledge_base`、2.9s、答出「中芯国际 1 家 / 9 份 / 377 分块」；②「中芯国际 2024 年营业收入是多少？」→ 1 次 `search_reports`、答 577.96 亿元并引用华泰 p9、中原 p2；③ 毛利问题见上。
 
@@ -545,7 +570,7 @@ print(ans)
 | 增量构建机制 | `src/pipeline.py:204-269` |
 | 配置预设 | `src/pipeline.py:448-483` |
 | `__main__` 一键跑通 | `src/pipeline.py:490-507` |
-| CLI | `src/cli.py:18-394`（含 `kb-version` 202–289、`chat` 292–341、`eval` 343–394） |
+| CLI | `src/cli.py:18-447`（含 `kb-version` 202–289、`chat` 292–341、`eval` 343–394、`agent` 396–447） |
 | Docling 解析 | `src/parsing/docling_parser.py`（`PDFParser`、`parse_and_export`、`parse_and_export_parallel`、`assemble_metainfo`） |
 | MinerU 解析（默认，本地 PDF 上传，无 OSS） | `src/parsing/mineru_parser.py`（`parse_pdf`、`check_credentials`、`apply_upload_urls`、`upload_file`、`wait_for_batch`、`_split_pdf_by_pages`）；调度在 `src/pipeline.py` 的 `parse_pdf_reports` / `parse_pdf_reports_mineru` |
 | 分块 | `src/chunking/splitter.py`（`TextSplitter.split_markdown_reports`） |
@@ -568,7 +593,7 @@ print(ans)
 | 分级记忆（长期） | `src/memory/long_term.py`（`ElasticsearchMemoryStore`、`SQLiteMemoryStore`、`build_memory_store`）；详见 `docs/src/memory/long_term.md` |
 | 分级记忆（编排） | `src/memory/manager.py`（`MemoryManager.build_context`、`record_turn`、`stats`）；多轮入口 `src/qa/processor.py` 的 `answer_conversation`、`src/pipeline.py` 的 `answer_conversation`、`src/cli.py` 的 `chat` |
 | 自动化评估 | `src/evaluation/`（`metrics.hit_at_k`、`dataset.build_eval_set`、`runner.EvalRunner`、`tracing.push_eval_report`）；详见 `docs/src/evaluation/` |
-| Agent 模式 | `src/agent/tools.py`（`ToolBox`、6 个工具）、`src/agent/planner.py`（`FinancialAgent.run`、`SYSTEM_PROMPT`）；入口 `Pipeline.ask_agent`（`src/pipeline.py:612`）、`agent` 命令（`src/cli.py:396`）、`app_streamlit.py` 模式切换；详见 `docs/src/agent/` |
+| Agent 模式 | `src/agent/tools.py`（`ToolBox`、6 个工具）、`src/agent/planner.py`（反应式 `FinancialAgent.run`）、`src/agent/graph.py`（**三层混合智能体** `HybridAgent`：协调层 `assess` / 反应式 / 深思熟虑 `plan→execute→synthesize`）；入口 `Pipeline.ask_agent(mode=)`、`agent --mode` 命令（`src/cli.py:396-447`）、`app_streamlit.py` 四档模式；详见 `docs/src/agent/` |
 
 ---
 

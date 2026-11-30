@@ -93,6 +93,7 @@ class FinancialAgent:
         question: str,
         session_id: str = "default",
         on_step: Optional[Callable[[Dict[str, Any]], None]] = None,
+        record_memory: bool = True,
     ) -> Dict[str, Any]:
         specs = self.toolbox.specs()
         tools = [spec.as_openai_schema() for spec in specs]
@@ -189,7 +190,7 @@ class FinancialAgent:
             "elapsed": round(time.time() - started, 2),
             "memory": None,
         }
-        if self.memory is not None:
+        if self.memory is not None and record_memory:
             try:
                 self.memory.record_turn(session_id, question, final_text)
                 answer["memory"] = self.memory.stats()

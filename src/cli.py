@@ -399,8 +399,10 @@ def eval_run(eval_set_path, config_names, top_k, with_rerank, langsmith):
 @click.option('--model', default=None, help='Agent 规划用的模型，默认取 DASHSCOPE_AGENT_MODEL 或 qwen-plus')
 @click.option('--max-steps', default=6, show_default=True, help='最大规划步数')
 @click.option('--memory-backend', type=click.Choice(['auto', 'es', 'sqlite']), default="auto", show_default=True)
-def agent_cmd(question, session_id, model, max_steps, memory_backend):
-    """Agent 模式提问：由模型自主规划调用检索 / 问答 / 体检等工具。"""
+@click.option('--mode', type=click.Choice(['auto', 'reactive', 'deliberative']), default="auto", show_default=True,
+              help='auto=协调层动态路由；reactive=强制即时响应；deliberative=强制多步研究与汇总')
+def agent_cmd(question, session_id, model, max_steps, memory_backend, mode):
+    """Agent 模式提问（三层混合智能体：反应式 / 协调层 / 深思熟虑）。"""
     from memory import MemoryManager
 
     memory = MemoryManager(prefer=memory_backend)
@@ -419,13 +421,21 @@ def agent_cmd(question, session_id, model, max_steps, memory_backend):
     try:
         answer = pipeline.ask_agent(
             question, session_id=session_id, model=model, max_steps=max_steps,
-            memory=memory, on_step=show,
+            memory=memory, mode=mode,
         )
     finally:
         memory.close()
     click.echo(click.style(f"\n答：{answer.get('final_answer', '')}", bold=True))
+    for item in answer.get("trace") or []:
+        click.echo(
+            click.style(
+                f"  · [{item.get('layer')}] {item.get('node')}：{item.get('detail')}  {item.get('seconds')}s",
+                fg="cyan",
+            )
+        )
     click.echo(
-        f"\n[Agent] 模型 {answer.get('model')}｜工具调用 {len(answer.get('steps', []))} 次"
+        f"\n[Agent] 模型 {answer.get('model')}｜路由 {answer.get('processing_mode')}"
+        f"（{answer.get('query_type')}）｜工具调用 {len(answer.get('steps', []))} 次"
         f"｜耗时 {answer.get('elapsed')}s"
     )
     stats = answer.get("memory") or {}

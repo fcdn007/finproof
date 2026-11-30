@@ -1,6 +1,12 @@
-"""Agent 层：把知识库能力包装成工具，交给 LLM 自主规划调用。"""
+"""Agent 层：三层混合智能体（反应式 / 协调层 / 深思熟虑）。
 
+- ``agent.tools``：把知识库能力包装成 function-calling 工具。
+- ``agent.planner``：反应式 ReAct 循环。
+- ``agent.graph``：LangGraph 编排的三层混合智能体（协调层动态路由）。
+"""
+
+from agent.graph import MODES, HybridAgent  # noqa: F401
 from agent.planner import FinancialAgent, SYSTEM_PROMPT  # noqa: F401
 from agent.tools import ToolBox, ToolSpec  # noqa: F401
 
-__all__ = ["FinancialAgent", "ToolBox", "ToolSpec", "SYSTEM_PROMPT"]
+__all__ = ["HybridAgent", "FinancialAgent", "ToolBox", "ToolSpec", "SYSTEM_PROMPT", "MODES"]

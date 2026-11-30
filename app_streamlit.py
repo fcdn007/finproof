@@ -40,12 +40,30 @@ def render_steps(steps: list, elapsed: float = None) -> None:
             st.code((step.get("result") or "")[:1200], language="json")
 
 
+def render_trace(answer: dict) -> None:
+    """渲染三层混合智能体的节点轨迹（协调层 → 反应式/深思熟虑）。"""
+    trace = answer.get("trace") or []
+    if not trace:
+        return
+    routing = answer.get("processing_mode")
+    if routing:
+        st.caption(
+            f"路由：**{routing}**（{answer.get('query_type')}）— {answer.get('reason') or ''}"
+        )
+    with st.expander(f"🧭 三层执行轨迹（{len(trace)} 个节点）", expanded=False):
+        for item in trace:
+            st.markdown(
+                f"- **[{item.get('layer')}] {item.get('node')}** — {item.get('detail')} · {item.get('seconds')}s"
+            )
+
+
 def render_answer(answer: dict) -> None:
     final_answer = answer.get("final_answer", "-")
     st.markdown(
         f"<div style='background:#f6f8fa;padding:14px;border-radius:8px;font-size:17px;'>{final_answer}</div>",
         unsafe_allow_html=True,
     )
+    render_trace(answer)
     render_steps(answer.get("steps") or [], answer.get("elapsed"))
     with st.expander("分步推理 / 推理摘要 / 引用"):
         st.markdown("**分步推理：**")
@@ -84,15 +102,17 @@ with st.sidebar:
     st.header("会话设置")
     mode = st.radio(
         "问答模式",
-        ["🤖 Agent 自主规划", "📚 固定 RAG 流水线"],
+        ["🤖 Agent·自动路由", "⚡ Agent·反应式（快）", "🧠 Agent·深思熟虑（慢）", "📚 固定 RAG 流水线"],
         index=0,
-        help="Agent 模式下由模型自行决定是否检索、是否需要多步取证；固定流水线模式走经典 RAG。",
+        help="自动=协调层判断该走快路还是慢路；反应式=1–3 次工具调用即答；深思熟虑=拆子任务逐个取证后汇总成研究报告。",
     )
+    AGENT_MODES = {"🤖": "auto", "⚡": "reactive", "🧠": "deliberative"}
+    agent_mode = next((v for k, v in AGENT_MODES.items() if mode.startswith(k)), "auto")
     session_id = st.text_input("会话 ID", value="default")
     backend = st.selectbox("长期记忆后端", ["auto", "sqlite", "es"], index=0, help="auto：优先 Elasticsearch，不可用则降级 SQLite FTS5")
     max_turns = st.slider("短期记忆窗口（轮）", 2, 20, 8)
     long_term_k = st.slider("长期记忆召回条数", 0, 8, 3)
-    max_steps = st.slider("Agent 最大步数", 1, 10, 6, help="仅在 Agent 模式下生效")
+    max_steps = st.slider("Agent 单节点最大步数", 1, 10, 6, help="反应式一次问答 / 深思熟虑每个子任务各自的上限")
     if st.button("清空当前会话", use_container_width=True):
         get_memory(backend, max_turns, long_term_k).reset_session(session_id)
         st.session_state.pop("messages", None)
@@ -119,22 +139,26 @@ with tab_chat:
         with st.chat_message("user"):
             st.markdown(question)
         with st.chat_message("assistant"):
-            use_agent = mode.startswith("🤖")
-            with st.status("Agent 正在规划…" if use_agent else "检索 + 生成中…", expanded=use_agent) as status:
+            use_agent = "Agent" in mode
+            label = {
+                "auto": "协调层判定中…",
+                "reactive": "反应式处理中…",
+                "deliberative": "深思熟虑：拆解任务中…",
+            }.get(agent_mode, "Agent 处理中…")
+            with st.status(label if use_agent else "检索 + 生成中…", expanded=use_agent) as status:
                 try:
                     if use_agent:
-                        def on_step(step):
-                            status.write(
-                                f"**{step['step']}. `{step['tool']}`** "
-                                f"`{json.dumps(step['args'], ensure_ascii=False)}` · {step['seconds']}s"
-                            )
-
                         answer = pipeline.ask_agent(
                             question, session_id=session_id, max_steps=max_steps,
-                            memory=memory, on_step=on_step,
+                            memory=memory, mode=agent_mode,
                         )
+                        for item in answer.get("trace") or []:
+                            status.write(
+                                f"**[{item['layer']}] {item['node']}** — {item['detail']} · {item['seconds']}s"
+                            )
                         status.update(
-                            label=f"Agent 完成：{len(answer.get('steps', []))} 次工具调用，"
+                            label=f"Agent 完成：{answer.get('processing_mode')} 路由，"
+                                  f"{len(answer.get('steps', []))} 次工具调用，"
                                   f"{answer.get('elapsed')}s",
                             state="complete",
                         )
