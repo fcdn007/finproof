@@ -9,8 +9,8 @@ import { TracePanel } from "./Trace";
 import { Rail } from "./Rail";
 import { BoltIcon, BrainIcon, LayersIcon, ResetIcon, SendIcon, SparkIcon, StopIcon } from "./Icons";
 
-const MODES: { value: Mode; label: string; hint: string; Icon: typeof BoltIcon }[] = [
-  { value: "auto", label: "自动路由", hint: "协调层判定反应式 / 深思熟虑", Icon: SparkIcon },
+/** 手动模式下可选的三种具体处理方式（auto 由协调层决定，不在这里）。 */
+const MANUAL_MODES: { value: Mode; label: string; hint: string; Icon: typeof BoltIcon }[] = [
   { value: "reactive", label: "反应式", hint: "单步工具循环，最快", Icon: BoltIcon },
   { value: "deliberative", label: "深思熟虑", hint: "拆子任务多步取证，慢而全", Icon: BrainIcon },
   { value: "rag", label: "固定 RAG", hint: "原流水线，结构化作答", Icon: LayersIcon },
@@ -20,13 +20,20 @@ export function Chat() {
   const [turns, setTurns] = useState<AssistantTurn[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
-  const [mode, setMode] = useState<Mode>("auto");
+  const [auto, setAuto] = useState(true);
+  const [manualMode, setManualMode] = useState<Mode>("reactive");
   const [sessionId, setSessionId] = useState("web");
   const [maxTurns, setMaxTurns] = useState(8);
   const [healthy, setHealthy] = useState<boolean | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const mode: Mode = auto ? "auto" : manualMode;
+  const current = useMemo(
+    () => (auto ? null : MANUAL_MODES.find((m) => m.value === manualMode)!),
+    [auto, manualMode],
+  );
 
   useEffect(() => {
     fetch("/api/v1/health")
@@ -106,8 +113,6 @@ export function Chat() {
     }
   }
 
-  const activeMode = useMemo(() => MODES.find((m) => m.value === mode)!, [mode]);
-
   return (
     <div className="flex h-dvh flex-col">
       {/* 顶栏 */}
@@ -143,26 +148,34 @@ export function Chat() {
         <aside className="hidden w-60 shrink-0 flex-col gap-5 border-r border-white/[0.06] px-4 py-5 lg:flex">
           <section>
             <Label>处理模式</Label>
-            <div className="mt-2 space-y-1">
-              {MODES.map(({ value, label, hint, Icon }) => (
-                <button
-                  key={value}
-                  onClick={() => setMode(value)}
-                  className={
-                    "flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition " +
-                    (mode === value
-                      ? "bg-white/[0.07] text-white ring-1 ring-white/10"
-                      : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200")
-                  }
-                >
-                  <Icon size={13} className={"mt-[3px] " + (mode === value ? "text-teal-300" : "text-slate-500")} />
-                  <span className="min-w-0">
-                    <span className="block text-[12.5px]">{label}</span>
-                    <span className="block text-[10.5px] leading-tight text-slate-500">{hint}</span>
-                  </span>
-                </button>
-              ))}
-            </div>
+            <ModeSwitch auto={auto} onChange={setAuto} />
+            {auto ? (
+              <p className="mt-2 rounded-lg bg-white/[0.03] px-2.5 py-2 text-[10.5px] leading-relaxed text-slate-500 ring-1 ring-white/[0.05]">
+                协调层分析问题类型，自动在<b className="text-slate-300">反应式</b>（快）与
+                <b className="text-slate-300">深思熟虑</b>（全）之间选择。
+              </p>
+            ) : (
+              <div className="mt-2 space-y-1">
+                {MANUAL_MODES.map(({ value, label, hint, Icon }) => (
+                  <button
+                    key={value}
+                    onClick={() => setManualMode(value)}
+                    className={
+                      "flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition " +
+                      (manualMode === value
+                        ? "bg-white/[0.07] text-white ring-1 ring-white/10"
+                        : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200")
+                    }
+                  >
+                    <Icon size={13} className={"mt-[3px] " + (manualMode === value ? "text-teal-300" : "text-slate-500")} />
+                    <span className="min-w-0">
+                      <span className="block text-[12.5px]">{label}</span>
+                      <span className="block text-[10.5px] leading-tight text-slate-500">{hint}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </section>
 
           <section>
@@ -258,28 +271,30 @@ export function Chat() {
           {/* 移动端设置 */}
           <details className="border-t border-white/[0.06] bg-white/[0.015] px-4 py-2 lg:hidden">
             <summary className="flex cursor-pointer list-none items-center gap-2 text-[11.5px] text-slate-500">
-              <activeMode.Icon size={11} className="text-teal-300" />
-              {activeMode.label}
+              <ModeBadge auto={auto} current={current} />
               <span className="text-slate-600">·</span>
               <span className="font-mono text-[10.5px]">{sessionId}</span>
               <span className="ml-auto text-slate-600">设置</span>
             </summary>
             <div className="mt-2.5 space-y-2.5">
-              <div className="flex flex-wrap gap-1.5">
-                {MODES.map(({ value, label, Icon }) => (
-                  <button
-                    key={value}
-                    onClick={() => setMode(value)}
-                    className={
-                      "flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition " +
-                      (mode === value ? "bg-white/[0.09] text-white ring-1 ring-white/10" : "text-slate-500")
-                    }
-                  >
-                    <Icon size={10} className={mode === value ? "text-teal-300" : "text-slate-600"} />
-                    {label}
-                  </button>
-                ))}
-              </div>
+              <ModeSwitch auto={auto} onChange={setAuto} />
+              {!auto && (
+                <div className="flex flex-wrap gap-1.5">
+                  {MANUAL_MODES.map(({ value, label, Icon }) => (
+                    <button
+                      key={value}
+                      onClick={() => setManualMode(value)}
+                      className={
+                        "flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition " +
+                        (manualMode === value ? "bg-white/[0.09] text-white ring-1 ring-white/10" : "text-slate-500")
+                      }
+                    >
+                      <Icon size={10} className={manualMode === value ? "text-teal-300" : "text-slate-600"} />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className="flex items-center gap-2">
                 <input
                   value={sessionId}
@@ -315,8 +330,7 @@ export function Chat() {
                 />
                 <div className="flex items-center gap-2 px-2 pb-1">
                   <span className="flex items-center gap-1 rounded-full bg-white/[0.05] px-2 py-1 text-[10.5px] text-slate-400 ring-1 ring-white/[0.06]">
-                    <activeMode.Icon size={10} className="text-teal-300" />
-                    {activeMode.label}
+                    <ModeBadge auto={auto} current={current} />
                   </span>
                   <span className="text-[10.5px] text-slate-600">{sessionId}</span>
                   <div className="ml-auto flex items-center gap-2">
@@ -355,5 +369,50 @@ function Label({ children }: { children: React.ReactNode }) {
     <div className="flex items-center justify-between text-[10.5px] font-medium uppercase tracking-wider text-slate-600">
       {children}
     </div>
+  );
+}
+
+/** 自动 / 手动 二选一分段开关。 */
+function ModeSwitch({ auto, onChange }: { auto: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <div className="mt-2 grid grid-cols-2 gap-0.5 rounded-lg border border-white/[0.07] bg-white/[0.02] p-0.5">
+      {[
+        { v: true, label: "自动", hint: "Agent 自行决定" },
+        { v: false, label: "手动", hint: "由我指定" },
+      ].map(({ v, label, hint }) => (
+        <button
+          key={String(v)}
+          onClick={() => onChange(v)}
+          title={hint}
+          className={
+            "rounded-[7px] px-2 py-1.5 text-center text-[12px] transition " +
+            (auto === v
+              ? "bg-white/[0.09] text-white shadow-sm ring-1 ring-white/10"
+              : "text-slate-500 hover:text-slate-300")
+          }
+        >
+          {label}
+          <span className="mt-0.5 block text-[9.5px] font-normal text-slate-600">{hint}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ModeBadge({ auto, current }: { auto: boolean; current: { label: string; Icon: typeof BoltIcon } | null }) {
+  if (auto) {
+    return (
+      <>
+        <SparkIcon size={10} className="text-teal-300" />
+        自动
+      </>
+    );
+  }
+  const Icon = current?.Icon ?? BoltIcon;
+  return (
+    <>
+      <Icon size={10} className="text-teal-300" />
+      手动 · {current?.label ?? "反应式"}
+    </>
   );
 }

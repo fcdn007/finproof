@@ -86,7 +86,7 @@ cd web && npm install --cache "$PWD/../.npm-cache" && npm run dev   # http://loc
 | 变量 | 作用 | 默认 |
 |---|---|---|
 | `API_TOKEN` | 单用户鉴权；配了才校验（`Authorization: Bearer` 或 `X-API-Token`） | 空 |
-| `DEFAULT_MODE` | 前端默认模式 | `auto` |
+| `DEFAULT_MODE` | 前端默认模式（前端仅作初值，界面上的「自动 / 手动」开关优先） | `auto` |
 | `DEFAULT_MODEL` | 覆盖推理模型 | `qwen-plus` |
 | `MEMORY_BACKEND` | `auto / es / sqlite` | `auto` |
 | `SSE_HEARTBEAT_SECONDS` | 心跳间隔 | `15` |
@@ -103,3 +103,12 @@ cd web && npm install --cache "$PWD/../.npm-cache" && npm run dev   # http://loc
 ## 6. 与 Streamlit 的关系
 
 `app_streamlit.py` 保留为 **deprecated** 的单文件界面（功能等价、无流式），Web 版稳定后删除。
+
+## 模式选择：自动 / 手动
+
+界面把处理模式收敛成一个二选一开关：
+
+- **自动**（默认）：前端发送 `mode=auto`，由协调层（`assess` 节点）按问题类型在 `reactive`（单指标、口径解释、库元信息）与 `deliberative`（跨报告核对、归因、趋势、投资判断）之间选择，并在 `trace` 事件里给出理由。
+- **手动**：用户指定 `reactive` / `deliberative` / `rag` 之一，此时 `mode` 直接传给后端，**协调层跳过判定**（`assess` 秒过），适合需要确定耗时或固定行为的场景。
+
+两种情况下，`meta` 事件都会回传后端实际使用的 `processing_mode`，前端在回答下方展示。
