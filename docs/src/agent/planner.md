@@ -38,7 +38,7 @@ record_memory=True 时 record_turn(...) → {final_answer, steps, model, elapsed
 
 - 不是 Agent 框架：没有工具注册中心、没有 planner/executor 分层、没有反思或重规划、没有并行工具调用、没有流式（不传 `stream=True`）。
 - 不实现工具，也不校验业务答案：检索在 `src/agent/tools.py`，页码校验在 `src/qa/processor.py`。
-- 不重试 API 调用：`chat.completions.create`（`:110–116`）的任何异常（超时 / 限流 / 鉴权）直接抛给调用方；CLI 只在 `finally` 里关记忆（`src/cli.py:424–425`），Streamlit 兜底成 `answer = {"final_answer": "-"}`（`app_streamlit.py:147–149`）。
+- 不重试 API 调用：`chat.completions.create`（`:110–116`）的任何异常（超时 / 限流 / 鉴权）直接抛给调用方；CLI 只在 `finally` 里关记忆（`src/cli.py:426–427`），Streamlit 兜底成 `answer = {"final_answer": "-"}`（`app_streamlit.py:170–172`）。
 - 不是无状态：`_client` 缓存在实例上（`:53`），`steps` 随返回值带走（可能很大，见 §6.14）。
 
 **对外符号**
@@ -180,7 +180,7 @@ record_memory=True 时 record_turn(...) → {final_answer, steps, model, elapsed
 9. **失败轮仍写记忆**（`:193–196`：记忆开启且 `record_memory=True` 时无条件 `record_turn`）：下一轮 `build_context` 会把「知识库检索失败…」带进 system。免责声明缓解了「当事实」，但没有阻止「当上下文」。
 10. **提示词写死「最多 6 步」**（`:30`）而 `max_steps` 可配（`:40`、`:49`）：传 `--max-steps 10` 时提示词与循环不一致，模型会在第 6 步后自己收尾。
 11. **空回答直接返回空串**：`msg.content` 为空且无 `tool_calls` 时 `final_text = ""` 并 `break`（`:120–122`），不会走 `for...else` 的兜底文案，最终 `final_answer` 是空字符串。
-12. **无 API 重试 / 退避**：`:110–116` 的超时、429、401 直接抛出 `run`；调用方要自己兜底（Streamlit `app_streamlit.py:147–149` 就是兜成 `{"final_answer": "-"}`）。
+12. **无 API 重试 / 退避**：`:110–116` 的超时、429、401 直接抛出 `run`；调用方要自己兜底（Streamlit `app_streamlit.py:170–172` 就是兜成 `{"final_answer": "-"}`）。
 13. **工具串行执行**（`:139`）：同一 assistant 消息里的多个 `tool_calls` 逐个跑，多个失败会连续插入多条相同的 system 提醒，进一步挤占上下文。
 14. **`steps` 体积大**：`steps[*].result` 是完整工具输出（≤6000 字符/条，`tools.py:39`），6 步最多约 36k 字符随返回值进前端；CLI 只打印前 300（`src/cli.py:417`），Streamlit 的 `status` 也是短摘要。
 15. **`record_memory=False` 供混合智能体的子任务复用，避免一次提问写多条记忆**：判断点在 `:193`（`if self.memory is not None and record_memory`）。`graph.py` 的 `execute` 对每个子任务调 `self.reactive.run(..., record_memory=False)`（`src/agent/graph.py:173–177`），记忆只在 `synthesize` 汇总后写一条（`:205`）；若子任务也写，一次慢路提问会留下 1 + N 条记录，下一轮 `build_context` 会把中间结论当成「过去说过的话」注入。直接调 `FinancialAgent` 时保持默认 `True` 即可。

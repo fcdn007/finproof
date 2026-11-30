@@ -76,7 +76,7 @@ question + session_id + mode
 
 ### 2.1 `HybridState` — `:52–64`
 
-`TypedDict` + `total=False`，字段全部可选，因此任何节点都可以只返回自己改动的那部分。字段归属：
+`TypedDict` + `total=False`，字段全部可选，因此任何节点都可以只返回自己改动的那部分；作用是把图的数据契约定成类型，输入是各节点函数的 `state` 参数，输出是各节点返回 dict 的合法键集合。字段归属：
 
 | 字段 | 类型 | 写入节点 | 说明 |
 |---|---|---|---|
@@ -102,7 +102,7 @@ question + session_id + mode
 
 ### 2.3 `HybridAgent.__init__(pipeline, model=None, memory=None, max_steps=6)` — `:85–93`
 
-- 作用：装配反应式引擎与状态图，构造完成即可 `run`。
+- 作用：装配反应式引擎与状态图，构造完成即可 `run`（无返回值，副作用是建好 `self.graph`）。
 - 输入：`pipeline`（检索/生成能力）、`model`（None 时走 `planner.py:48` 的三级回退）、`memory`（可为 None）、`max_steps`（传给 `FinancialAgent`）。
 - 关键实现：`:89` 先造 `FinancialAgent(pipeline, model=model, max_steps=max_steps, memory=memory)`；`:90–92` 再把它解析好的 `model` / `client` / `toolbox` 抄成自己的属性——所以模型解析逻辑只有一份；`:93` 立刻 `self._build_graph()` 编译图。`langgraph` 是在 `_build_graph` 内部才 import 的（`:218`），缺依赖时异常发生在构造阶段而不是模块导入阶段。
 
@@ -118,7 +118,7 @@ question + session_id + mode
 
 ### 2.5 `route(state)` — `:129–130`
 
-- 作用：条件边函数，把状态翻译成下一个节点名。
+- 作用：条件边函数，把状态翻译成下一个节点名（输入 `state`，输出 `"reactive"` 或 `"deliberative"`）。
 - 实现：`return "deliberative" if state.get("processing_mode") == "deliberative" else "reactive"`。只有**精确等值**才走慢路，`None`、缺字段、拼写错误的模式值全部进快路，与 `assess` 的兜底方向一致。
 
 ### 2.6 `reactive_node(state)` — `:133–145`
@@ -158,7 +158,7 @@ question + session_id + mode
 
 ### 2.10 `_build_graph()` — `:217–235`
 
-- 作用：把 5 个方法装配成 LangGraph 状态图并编译。
+- 作用：把 5 个方法装配成 LangGraph 状态图并编译（无输入，输出 `g.compile()` 得到的编译图）。
 - 关键实现：`:218` 函数内 `from langgraph.graph import END, StateGraph`（懒加载，缩小 import 面）；`:220` `StateGraph(HybridState)`；`:221–225` 依次 `add_node` 五个节点（`assess` / `reactive` / `plan` / `execute` / `synthesize`），其中 `reactive` 与 `plan` 必须与 `route` 的映射目标同名；`:227` `set_entry_point("assess")`；`:228–230` 条件边挂在 `assess` 上，映射表是 `{"reactive": "reactive", "deliberative": "plan"}`；`:231–234` 四条普通边：`reactive → END`、`plan → execute`、`execute → synthesize`、`synthesize → END`；`:235` `compile()`。
 - 结构约束：`route` 的返回值必须在映射表的键里，否则 LangGraph 会在运行时抛「找不到目标节点」；新增节点必须同时补 `add_node` 与至少一条边。
 
@@ -225,7 +225,7 @@ question + session_id + mode
 | 调用方 | 位置 | 方式 |
 |---|---|---|
 | `Pipeline.ask_agent` | `src/pipeline.py:612–635` | `from agent import HybridAgent`（`:630`）→ `HybridAgent(self, model=model, max_steps=max_steps, memory=manager)`（`:634`）→ `agent.run(question, session_id=session_id, mode=mode)`（`:635`） |
-| CLI `agent` 命令 | `src/cli.py:396–443` | `agent_cmd(...)` 定义在 `:404`；`:422–425` 调 `ask_agent(..., mode=mode)`；`:411–419` 定义 `show(step)` 但因组件不暴露 `on_step` 而未实际接入；`:429–435` 打印 `trace`；`:436–440` 打印模型/路由/工具数/耗时；`:441–443` 打印记忆统计 |
+| CLI `agent` 命令 | `src/cli.py:396–443` | `agent_cmd(...)` 定义在 `:404`；`:422–425` 调 `ask_agent(..., mode=mode)`；`:411–419` 定义 `show(step)` 但因组件不暴露 `on_step` 而未实际接入；`:429–435` 打印 `trace`；`:436–439` 打印模型/路由/工具数/耗时；`:441–443` 打印记忆统计 |
 | Streamlit | `app_streamlit.py:43–57`、`:103–110`、`:142–164` | `render_trace` 渲染三层轨迹（`:43–57`）；侧栏四档（Agent 自动 / 反应式 / 深思熟虑 / 固定流水线）映射成 `agent_mode`（`:103–110`）；`:151–154` 调 `ask_agent(..., mode=agent_mode)`，`:155–158` 把每个 trace 写进 `st.status` |
 | 包导出 | `src/agent/__init__.py:8`、`:12` | `from agent.graph import MODES, HybridAgent`，并把两者放进 `__all__` |
 
