@@ -257,9 +257,9 @@ _merge_company_chunks(44) ──► merged_chunks                               
 | 第三方库 | `openai==1.51.2` | `requirements.txt:5`；`src/indexing/ingestion.py:10` 导入 `OpenAI`，**全文件未使用**（本模块**没有 OpenAI embedding 分支**，嵌入只走 DashScope；`text-embedding-3-large` 与 `embedding_provider` 切换在 `src/retrieval/hybrid.py:160–166`） |
 | 隐式依赖 | `numpy`（实测 2.5.3）、`tenacity`（实测 9.1.4） | **requirements.txt 未直接钉版**：numpy 由 `faiss-cpu` 传递（`faiss_cpu-1.9.0.post1.dist-info/METADATA:25`：`numpy<3.0,>=1.25.0`），tenacity 由 `langchain-core` 传递（`langchain_core-1.6.7.dist-info/METADATA:34`：`tenacity!=8.4.0,<10.0.0,>=8.1.0`；dashscope 仅在 `extra == "rl"` 下要求，`dashscope-1.27.7.dist-info/METADATA:64`）；`src/indexing/ingestion.py:15–16` 直接 import，模块直接依赖未声明版本 |
 | 标准库 | `os`(1)、`json`(2)、`pickle`(3)、`typing`(4)、`pathlib`(5)、`hashlib`(7) | `hashlib` 全文件**未使用** |
-| 项目内模块 | `src.tokenization.tokenize_for_bm25` | `src/indexing/ingestion.py:12`；定义 `src/indexing/tokenization.py:12`；查询期 `src/retrieval/hybrid.py:5,58` 复用同一函数（一致性由注释约定，无测试保障） |
-| 项目内模块 | `src.doc2query.build_augmented_text` | `src/indexing/ingestion.py:13` 导入；定义 `src/chunking/doc2query.py:49–61`；仅在 `use_generated_questions=True` 分支（115）使用 |
-| 环境变量 | `DASHSCOPE_API_KEY` | `src/indexing/ingestion.py:130`；值在 `.env:5`；写 `dashscope.api_key` 全局，与 `src/llm/api.py:677`、`src/retrieval/hybrid.py:169`、`src/retrieval/reranking.py:64` 共享 |
+| 项目内模块 | `indexing.tokenization.tokenize_for_bm25` | `src/indexing/ingestion.py:12`；定义 `src/indexing/tokenization.py:12`；查询期 `src/retrieval/hybrid.py:5,86` 复用同一函数（一致性由注释约定，无测试保障） |
+| 项目内模块 | `chunking.doc2query.build_augmented_text` | `src/indexing/ingestion.py:13` 导入；定义 `src/chunking/doc2query.py:50–62`；仅在 `use_generated_questions=True` 分支（115）使用 |
+| 环境变量 | `DASHSCOPE_API_KEY` | `src/indexing/ingestion.py:130`；值在 `.env:5`；写 `dashscope.api_key` 全局，与 `src/llm/api.py:677`、`src/retrieval/hybrid.py:169`、`src/retrieval/reranking.py:144` 共享 |
 | 输入路径 | `databases{suffix}/chunked_reports/*.json` | `src/pipeline.py:39` 派生为 `documents_dir`；由 `src/pipeline.py:174–187` 的 `chunk_reports` 生成 |
 | 输出路径 | `databases{suffix}/vector_dbs/{company}.faiss`、`databases{suffix}/company_documents/{company}.json`、`databases{suffix}/bm25_dbs/{company}.pkl`、`databases{suffix}/bm25_dbs/{company}_aug.pkl` | `src/pipeline.py:38,40,41`；`databases{suffix}` 的后缀 `_ser_tab` 由 `serialized` 开关决定（`src/pipeline.py:25,28`）；`_aug.pkl` 仅在 `use_generated_questions=True` 时生成（119–120） |
 | 日志文件 | `embedding_error.log`（154） | **相对路径**，落在进程 CWD，与 `output_dir` 无关 |
@@ -270,17 +270,17 @@ _merge_company_chunks(44) ──► merged_chunks                               
 
 上游（谁调用它）：
 
-- `src/pipeline.py:18` `from src.ingestion import VectorDBIngestor`；`src/pipeline.py:19` `from src.ingestion import BM25Ingestor`
+- `src/pipeline.py:18` `from indexing.ingestion import VectorDBIngestor`；`src/pipeline.py:19` `from indexing.ingestion import BM25Ingestor`
 - `src/pipeline.py:189–197` `create_vector_dbs`：`input_dir = documents_dir`(191)、`output_dir = vector_db_dir`(192)、`company_docs_dir = company_documents_dir`(193)
   → `src/pipeline.py:195–196` `VectorDBIngestor().process_reports(input_dir, output_dir, company_docs_dir)`（**三参全传**，映射文档因此一定会写）
 - `src/pipeline.py:199–210` `create_bm25_db(use_generated_questions: bool = False)`：`input_dir = documents_dir`(205)、`output_file = bm25_db_path`(206)
   → `src/pipeline.py:208–209` `BM25Ingestor().process_reports(input_dir, output_file, use_generated_questions=use_generated_questions)`
 - 流程编排：`src/pipeline.py:484–495` `_build_databases`——步骤1 `chunk_reports`(489)；步骤2 `create_vector_dbs`(493)；步骤3 仅当 `run_config.use_bm25_db` 为真才 `create_bm25_db(use_generated_questions=self.run_config.use_doc2query)`(494–495)；
   `src/pipeline.py:429–439` `process_parsed_reports` 同一套步骤（BM25 在 436–439）；`src/pipeline.py:537–539` `process_questions` 在 `use_bm25_db=True` 且 `_bm25_is_stale()` 为真时自动补建 BM25（同样透传 `use_doc2query`）
-- Doc2Query 串联：`src/pipeline.py:65` `RunConfig.use_doc2query`（注释「需先跑 doc2query 命令」）→ `src/pipeline.py:558` 透传给 `QuestionsProcessor`；`src/cli.py:72–98` `doc2query` 命令把问题写回 `chunked_reports`，`src/cli.py:190–199` `build-bm25 --doc2query` 只重建 BM25 增强索引
+- Doc2Query 串联：`src/pipeline.py:65` `RunConfig.use_doc2query`（注释「需先跑 doc2query 命令」）→ `src/pipeline.py:558` 透传给 `QuestionsProcessor`；`src/cli.py:75–101` `doc2query` 命令把问题写回 `chunked_reports`，`src/cli.py:193–203` `build-bm25 --doc2query` 只重建 BM25 增强索引
 - 增量判定：`src/pipeline.py:408–414` 把 `reports_markdown`、`chunked_reports`、`vector_dbs`、`company_documents`、`bm25_db_path` 五个产物纳入 freshness，
   `--force` 可绕过（`src/pipeline.py:394` 的 `force` 参数 → `415`）
-- CLI：`src/cli.py:104` `def process_reports(config, force, doc2query)` → `108–109` `replace(run_config, use_bm25_db=True, use_doc2query=True)` → `pipeline.process_parsed_reports(force=force)`
+- CLI：`src/cli.py:107` `def process_reports(config, force, doc2query)` → `111–112` `replace(run_config, use_bm25_db=True, use_doc2query=True)` → `pipeline.process_parsed_reports(force=force)`
 - 模块内互调：`src/indexing/ingestion.py:118` → `create_bm25_index`；`src/indexing/ingestion.py:196` → `_merge_company_pages`；`src/indexing/ingestion.py:211` → `_get_embeddings`；`src/indexing/ingestion.py:212` → `_create_vector_db`
 
 下游（谁消费其产物 / 它调用谁）：
@@ -334,8 +334,8 @@ from pathlib import Path
 from dotenv import load_dotenv          # 注意：ingestion.py 自身不调用它
 
 load_dotenv()                           # 让 src/indexing/ingestion.py:130 的 os.getenv 拿到 key
-from src.ingestion import BM25Ingestor, VectorDBIngestor
-from src.doc2query import augment_reports_dir
+from indexing.ingestion import BM25Ingestor, VectorDBIngestor
+from chunking.doc2query import augment_reports_dir
 
 root = Path("data/stock_data")
 in_dir   = root / "databases/chunked_reports"        # 对应 src/pipeline.py:39
@@ -349,9 +349,9 @@ VectorDBIngestor().process_reports(in_dir, out_vec, out_docs)
 BM25Ingestor().process_reports(in_dir, out_bm25)
 # → databases/bm25_dbs/{公司}.pkl（分词：src/indexing/tokenization.py:12）
 
-augment_reports_dir(in_dir)             # 先给 chunk 写 generated_questions（src/chunking/doc2query.py:136–191）
+augment_reports_dir(in_dir)             # 先给 chunk 写 generated_questions（src/chunking/doc2query.py:137–196）
 BM25Ingestor().process_reports(in_dir, out_bm25, use_generated_questions=True)
-# → databases/bm25_dbs/{公司}_aug.pkl（索引文本 = build_augmented_text，见 src/chunking/doc2query.py:49–61）
+# → databases/bm25_dbs/{公司}_aug.pkl（索引文本 = build_augmented_text，见 src/chunking/doc2query.py:50–62）
 ```
 
 常规入口（含 freshness 跳过、Doc2Query 与 BM25 开关）：
@@ -360,11 +360,11 @@ BM25Ingestor().process_reports(in_dir, out_bm25, use_generated_questions=True)
 python main.py process-reports --config no_ser_tab           # 向量库 + （按 run_config.use_bm25_db）BM25 库
 python main.py process-reports --config ser_tab --force      # 强制重建（跳过 freshness，src/pipeline.py:415）
 python main.py doc2query                                     # 生成问题并写回 chunked_reports（断点续跑）
-python main.py build-bm25 --doc2query                        # 只重建 {公司}_aug.pkl（src/cli.py:190–199）
+python main.py build-bm25 --doc2query                        # 只重建 {公司}_aug.pkl（src/cli.py:193–203）
 python main.py process-questions --config max --doc2query    # use_doc2query=True，BM25 库陈旧时自动补建（src/pipeline.py:537–539）
 ```
 
 > 顺序不能颠倒：检索侧 `use_doc2query=True` 时只读 `{公司}_aug.pkl`（`src/retrieval/hybrid.py:66–68`），
 > 所以必须先跑 `doc2query` 生成问题，再跑 `build-bm25 --doc2query`（或 `process-reports --doc2query`）产出增强索引；否则建出的 `_aug.pkl` 只是普通索引的副本，或索引根本不存在。
 
-对应调度代码：`src/pipeline.py:493`（向量库）、`src/pipeline.py:495`（BM25 库，带 `use_generated_questions`）、`src/cli.py:190–199`（`build-bm25`）。
+对应调度代码：`src/pipeline.py:493`（向量库）、`src/pipeline.py:495`（BM25 库，带 `use_generated_questions`）、`src/cli.py:193–203`（`build-bm25`）。

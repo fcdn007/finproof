@@ -197,11 +197,11 @@ record_turn(session, q, a)                        (src/memory/manager.py:178)
 
 ## 5. 调用关系
 
-- `src/memory/__init__.py:21` 重新导出 `ShortTermMemory, Turn, estimate_tokens`（`__all__` 30–32）。
+- `src/memory/__init__.py:21` 重新导出 `ShortTermMemory, Turn, estimate_tokens`（`__all__` 37–39）。
 - `src/memory/manager.py:20` import；`80` `ShortTermMemory.load`；`82–84` 覆写 `max_turns`/`max_tokens`/**`fold_batch = summary_batch`**；`85` 绑定摘要器；`133` `context_block()`；`156` `recent()`；`165–168` `evicted_count`/`summary`；`187–188` `add`；`216` `save`；`277` `close()` 内再 `save`。
 - `src/memory/manager.py:238–243` 的 `get_message` 只是本类 `get_message` 的薄封装（转 dict）。
 - `src/qa/processor.py:590` 起的多轮链路只与 `MemoryManager` 交互，**不直接 import 本模块**。
-- `src/cli.py:311–317` 的 `memory show` 读取 `archive`/`recent()`/`covered`/`summary`/`source_ids()`；`src/cli.py:341` 的 `memory msg` 经 `MemoryManager.get_message` 回溯单条原文。
+- `src/cli.py:383–399` 的 `memory show` 读取 `archive`/`recent()`/`covered`/`summary`/`source_ids()`；`src/cli.py:413` 的 `memory msg` 经 `MemoryManager.get_message` 回溯单条原文。
 - 它调用谁：仅标准库与注入的 `summarizer` 回调（实际为 `src/memory/manager.py:97` `MemoryManager._summarize`）。
 
 ## 6. 注意事项 / 坑

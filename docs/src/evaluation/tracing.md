@@ -125,14 +125,14 @@ EvalRunner.run() → report {
 
 **注意 `.env` 不会被本模块加载**：`tracing.py` 只调 `os.getenv`，没有 `load_dotenv`。若本次进程里跑过 hybrid，`VectorRetriever._set_up_llm` 会 `load_dotenv()`（`src/retrieval/hybrid.py:159`），`.env` 才间接生效；只跑 `bm25` 时必须在 shell 里显式 `export`。
 
-CLI 入口：`--langsmith` 标志（`src/cli.py:366`），在报告落盘之后调用（`:390–391`）；`push_eval_report` 内部的 `_client()` / `create_dataset` 异常没有兜底，会直接抛到 CLI。
+CLI 入口：`--langsmith` 标志（`src/cli.py:499`），在报告落盘之后调用（`:523–524`）；`push_eval_report` 内部的 `_client()` / `create_dataset` 异常没有兜底，会直接抛到 CLI。
 
 ## 5. 调用关系
 
 | 调用方 | 位置 | 说明 |
 |---|---|---|
-| CLI `eval run` | `src/cli.py:369` | 与 `EvalRunner` 一起延迟 import |
-| CLI `eval run` | `src/cli.py:390–391` | `if langsmith: push_eval_report(report)` |
+| CLI `eval run` | `src/cli.py:502` | 与 `EvalRunner` 一起延迟 import |
+| CLI `eval run` | `src/cli.py:523–524` | `if langsmith: push_eval_report(report)` |
 | 包导出 | `src/evaluation/__init__.py:13` | 导出 `langsmith_enabled` / `push_eval_report` |
 | 外部调用 | `push_eval_report(report, force=True)` | 只配 key、没开 `LANGCHAIN_TRACING_V2` 时强制上传；CLI 未暴露该参数 |
 

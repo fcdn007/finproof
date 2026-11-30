@@ -127,7 +127,7 @@ build_context(sid, q, company)                              record_turn(sid, q, 
 
 - `src/memory/manager.py:240` 委托 `self.session(session_id).get_message(msg_id)`（`short_term.py:196–201` 线性扫描归档）；
   `241–243` 命中返回 `turn.to_dict()`，不含则返回 `None`。
-- 这是 `python main.py memory msg <session> msg-002`（`src/cli.py:341`）与 Agent 工具 `recall_memory` 的「编号 → 原话」通路。
+- 这是 `python main.py memory msg <session> msg-002`（`src/cli.py:413`）与 Agent 工具 `recall_memory` 的「编号 → 原话」通路。
 - 注意：它**会触发会话懒加载**；对不存在的会话会先建一个空会话对象再返回 `None`（不会落盘，但会进 `_sessions` 缓存）。
 
 ### 2.7 `stats()`（248–260）
@@ -179,10 +179,10 @@ data/stock_data/memory/                       (DEFAULT_SESSIONS_DIR 22-24; long_
 
 ## 5. 调用关系
 
-- `src/memory/__init__.py:20` 导出 `MemoryManager`（`__all__` 24）；`src/qa/processor.py:572` `attach_memory(manager)` 挂载；
+- `src/memory/__init__.py:20` 导出 `MemoryManager`（`__all__` 31）；`src/qa/processor.py:572` `attach_memory(manager)` 挂载；
   `590` `build_context`；`591` 取 `block`；`612` `record_turn`；`619` 把 `stats + recorded` 挂到答案。
 - `src/pipeline.py:603–605` 与 `631–633`：`memory` 参数为空时默认 `MemoryManager(prefer="auto")`（`answer_conversation` 与 `ask_agent` 各一处）。
-- `src/cli.py:305–307`（`memory show`）、`337–339`（`memory msg`）、`364–366`（`chat`，带全部记忆参数）、`465–467`（`agent`）按 CLI 参数构造。
+- `src/cli.py:375–377`（`memory show`）、`407–409`（`memory msg`）、`436–438`（`chat`，带全部记忆参数）、`537–539`（`agent`）按 CLI 参数构造。
 - `app_streamlit.py:26–27` `get_memory()` 构造带 `max_turns` / `long_term_top_k` 的实例。
 - 它调用谁：`build_memory_store`（`long_term.py:460`）、`MemoryStore.search/index_turns/count/delete_session/close`、
   `ShortTermMemory.load/context_block/add/save/get_message/source_ids`、`estimate_tokens`、`llm.client.chat`（`src/llm/client.py:85`）。

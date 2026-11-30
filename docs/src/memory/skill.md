@@ -54,7 +54,7 @@ data/stock_data/skills/<slug>/SKILL.md
 | `MAX_DESCRIPTION_CHARS` | 31 | 适用说明上限 120 字 |
 | `MIN_STEPS` / `MAX_STEPS` | 32–33 | 步骤数下/上限 3 / 5 |
 | `_DISTILL_SYSTEM` | 35–46 | 提炼提示词：只写方法、改写成待查字段、输出 JSON |
-| `Skill` | 49–84 | 方法数据类（名称、说明、步骤、标题、来源、创建时间） |
+| `Skill` | 50–84 | 方法数据类（名称、说明、步骤、标题、来源、创建时间） |
 | `Skill.to_markdown()` | 61–73 | 拼 frontmatter + `# 标题` + 编号步骤 |
 | `Skill.to_dict()` | 75–84 | 转成 CLI/API 使用的字典 |
 | `_slugify()` | 87–92 | 标题转目录名；全中文时退回 `fallback-月日-时分` |
@@ -319,7 +319,7 @@ sources: ["msg-001", "msg-002", "msg-003", "msg-004", "msg-005", "msg-006", "msg
 | `MemoryManager.session` | `src/memory/manager.py:78–95` | `distill_skill` 通过 manager 取 `archive` |
 | `ShortTermMemory.archive` | `src/memory/short_term.py` | 提供窗口外的 `Turn` 列表 |
 
-`skill.py` 不反向依赖 CLI 或 agent；`memory/__init__.py` 也没有导出它，调用方需要显式 `from memory.skill import ...`（CLI 与 planner 都是延迟导入）。
+`skill.py` 不反向依赖 CLI 或 agent；`memory/__init__.py:22–28` 会重新导出 `Skill`/`distill_skill`/`list_skills`/`load_skill`/`render_skills_block`（`__all__` 40–44），因此既可 `from memory import ...`，也可显式 `from memory.skill import ...`（CLI 与 planner 都采用延迟导入）。
 
 ## 6. 注意事项 / 坑
 

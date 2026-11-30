@@ -1,8 +1,8 @@
 # splitter.py 分析报告
 
 > 面向：需要理解「markdown 年报 → 分块 JSON」这一段、并要排查页码错位、表格未插入、sha1 缺失、父文档检索（PDR）整页缺失问题的开发者。
-> 覆盖：`src/chunking/splitter.py`（共 252 行），即预处理层的「文本分块」环节。
-> 最后更新：2026-11-30（父文档检索 PDR 修复：新增 `split_markdown_pages`，分块产物额外落 `content.pages` 整页）
+> 覆盖：`src/chunking/splitter.py`（252 行），即预处理层的「文本分块」环节。
+> 最后更新：2026-11-30
 
 ## 0. 一句话定位
 
@@ -18,7 +18,7 @@ debug_data/03_reports_markdown{_ser_tab}/*.md      data/stock_data/subset.csv (s
             │                                   file2company / file2sha1 = {md_stem: 值}
             ▼  split_markdown_reports(198) ── glob("*.md") 232
        ├─ split_markdown_file(150) 逐文件（小块）
-       │     ├─ _build_page_line_map(132)  正则 ^#\s*Page\s+(\d+)  → page_of_line[]
+       │     ├─ _build_page_line_map(133)  正则 ^#\s*Page\s+(\d+)  → page_of_line[]
        │     └─ 行窗口切分 166–177         i += 30 - 5 = 25
        │           ▼
        │     [{page, lines:[start,end], text}]  (172–176)
@@ -32,7 +32,7 @@ debug_data/03_reports_markdown{_ser_tab}/*.md      data/stock_data/subset.csv (s
 databases{_ser_tab}/chunked_reports/{md_stem}.json   (249–250)
        {"metainfo":{sha1,company_name,file_name}, "content":{"chunks":[...], "pages":[...]}}
             ▼
-       src/indexing/ingestion.py:43 合并 chunks、src/indexing/ingestion.py:64 合并 pages
+       src/indexing/ingestion.py:195 合并 chunks、src/indexing/ingestion.py:196 合并 pages
             ▼
        company_documents/{公司}.json（含 pages）→ 检索侧 find_parent_page 按 (sha1,page) 取整页
 ```
@@ -43,9 +43,9 @@ databases{_ser_tab}/chunked_reports/{md_stem}.json   (249–250)
 ## 1. 模块职责
 
 - **是什么**：`TextSplitter` 一个类，三类能力——(a) 已废弃的「按页切 JSON 报告并插入序列化表格」（94–130）；
-  (b) 现行的「按行切 markdown、解析 `# Page N` 得到 PDF 页码、拼装 metainfo」（132–252）；
+  (b) 现行的「按行切 markdown、解析 `# Page N` 得到 PDF 页码、拼装 metainfo」（133–252）；
   (c) PDR 新增的「按 `# Page N` 聚合整页文本」（180–196）。三者共用同一个页码映射 `_build_page_line_map`。
-- **不是什么**：不生成 markdown（那是 `src/parsing/parsed_merger.py`，见 `docs/src/parsed_reports_merging.md`）；
+- **不是什么**：不生成 markdown（那是 `src/parsing/parsed_merger.py`，见 `docs/src/parsing/parsed_merger.md`）；
   不做嵌入与建库（`src/indexing/ingestion.py`）；不解析 PDF（`src/parsing/docling_parser.py`）；不做表格的 LLM 序列化（`src/tables/serializer.py`）。
   **它完全不调用 tiktoken 统计真实分块 token 数**——活路径按「行数」而非「token 数」切分（见 §6）。
 
@@ -59,16 +59,16 @@ databases{_ser_tab}/chunked_reports/{md_stem}.json   (249–250)
 | `count_tokens` | 69–74 | 方法 | tiktoken 计数 | 仅被死代码 32/88 调用 |
 | `_split_page` | 76–91 | 方法 | 单页 token 级切分 | 否（死代码） |
 | `split_all_reports` | 94–130 | 方法 | JSON 报告批量分块入口 | **否（死代码）** |
-| `_build_page_line_map` | 132–148 | `@staticmethod` | `# Page N` → 行→页码映射 | 是（162、188） |
+| `_build_page_line_map` | 133–148 | `@staticmethod` | `# Page N` → 行→页码映射 | 是（162、188） |
 | `split_markdown_file` | 150–178 | 方法 | 单个 md 分块（小块） | 是（235） |
 | `split_markdown_pages` | 180–196 | 方法 | 单个 md 聚合成整页文本（PDR） | 是（246） |
-| `split_markdown_reports` | 198–252 | 方法 | md 批量分块 + 整页 + metainfo | 是（`src/pipeline.py:175`） |
+| `split_markdown_reports` | 198–252 | 方法 | md 批量分块 + 整页 + metainfo | 是（`src/pipeline.py:182`） |
 
 ## 2. 关键类与函数详解
 
 ### 2.1 `TextSplitter`（第 11–252 行）
 
-无 `__init__`、无实例属性，所有方法可直接以实例调用；`src/pipeline.py:171` 每次 `chunk_reports`（167–180）都新建一个实例（无成本）。
+无 `__init__`、无实例属性，所有方法可直接以实例调用；`src/pipeline.py:178` 每次 `chunk_reports`（174–186）都新建一个实例（无成本）。
 
 #### 2.2 已废弃支线：`split_all_reports` / `_split_report` / `_split_page` / `_get_serialized_tables_by_page`
 
@@ -148,7 +148,7 @@ split_all_reports(94) ──► _split_report(37) ──┬─► _get_serialize
   给每一页补上来源 `sha1`/`file_name`（同一公司多份报告都从第 1 页开始，只按页码会串号），并丢掉纯空白页。
 - `src/chunking/splitter.py:250` 落盘 `json.dump({"metainfo": metainfo, "content": {"chunks": chunks, "pages": pages}}, ensure_ascii=False, indent=2)`；
   251–252 用 `print` 报进度。**`content` 现在同时有 `chunks` 与 `pages` 两个键**（PDR 之前只有 `chunks`）。
-- 传入 `chunk_size` / `chunk_overlap` 时原样转给 235 行的 `split_markdown_file`；但 `src/pipeline.py:175–179` **没有传**，所以线上实际用默认 30 / 5。
+- 传入 `chunk_size` / `chunk_overlap` 时原样转给 235 行的 `split_markdown_file`；但 `src/pipeline.py:182–186` **没有传**，所以线上实际用默认 30 / 5。
 
 `split_markdown_pages(self, md_path: Path) -> List[Dict]`（180–196，PDR 新增）
 
@@ -177,7 +177,7 @@ split_all_reports(94) ──► _split_report(37) ──┬─► _get_serialize
 - **无参数校验**：`chunk_overlap >= chunk_size` 时 `i` 不前进 → 死循环（见 §6）。
 - 返回 `[{page, lines, text}]`，无 `length_tokens`（与死支线 86–90 的字段不同）。
 
-`_build_page_line_map(lines)`（132–148，`@staticmethod`）实现要点：
+`_build_page_line_map(lines)`（133–148，`@staticmethod`）实现要点：
 
 - `src/chunking/splitter.py:141` 正则 `^#\s*Page\s+(\d+)`（对 `line.strip()` 匹配）——与写入端 `src/parsing/parsed_merger.py:430`
   的 `# Page {page['page']}` 严格对应；`split_markdown_pages:193` 用的是同一条正则，两处**必须一起改**。
@@ -204,7 +204,7 @@ subset.csv ──read_csv(213/216)──► df ──iterrows(219/225)──► 
                                                 ▼                 ▼
                           split_markdown_file(235→150)      metainfo(241–242)
                               ├─ readlines(160)                    │
-                              ├─ _build_page_line_map(162→132) → page_of_line
+                              ├─ _build_page_line_map(162→133) → page_of_line
                               └─ 窗口切分 25 行 → chunks[{page, lines, text}]
                                                 │
                           split_markdown_pages(246→180)（PDR）      │
@@ -216,8 +216,8 @@ subset.csv ──read_csv(213/216)──► df ──iterrows(219/225)──► 
                           json.dump(250) → databases{_ser_tab}/chunked_reports/{md_stem}.json
                           {"metainfo":..., "content": {"chunks": [...], "pages": [...]}}
                                                 ▼
-              src/indexing/ingestion.py:43 合并 chunks → vector_dbs/{公司}.faiss / bm25_dbs/*.pkl
-              src/indexing/ingestion.py:64 合并 pages  → company_documents/{公司}.json 的 content.pages
+              src/indexing/ingestion.py:195 合并 chunks → vector_dbs/{公司}.faiss / bm25_dbs/*.pkl
+              src/indexing/ingestion.py:196 合并 pages  → company_documents/{公司}.json 的 content.pages
                                                 ▼
               src/retrieval/hybrid.py find_parent_page(21) 按 (sha1,page) 取整页（return_parent_pages=True）
 ```
@@ -248,7 +248,7 @@ subset.csv ──read_csv(213/216)──► df ──iterrows(219/225)──► 
 | 第三方库 | `tiktoken==0.8.0` | `src/chunking/splitter.py:3`；`requirements.txt:2` 钉版；仅死支线用到 |
 | 第三方库 | `pandas==2.2.3` | `src/chunking/splitter.py:7`（`read_csv`，213/216）；`requirements.txt:20` 钉版 |
 | 第三方库 | `langchain>=1.0.0` / `langchain-text-splitters>=1.0.0` | `src/chunking/splitter.py:6`；`requirements.txt:22–23` **未钉死小版本**，`RecursiveCharacterTextSplitter.from_tiktoken_encoder` 仅在死支线 |
-| 标准库 | `json`(1)、`re`(2，141/193 用)、`pathlib.Path`(4)、`typing.{List,Dict,Optional}`(5，12/37/76/94/133/180/191 用)、`os`(8，210/212/220/226 用) | 无未使用导入 |
+| 标准库 | `json`(1)、`re`(2，141/193 用)、`pathlib.Path`(4)、`typing.{List,Dict,Optional}`(5，12/37/76/94/133/180/191 用)、`os`(8，210/220/226 用) | 无未使用导入 |
 | 项目内模块 | 无 `src.*` 导入（叶子模块） | 被 `src/pipeline.py:17` 导入 |
 | 输入路径 | `all_md_dir`、`subset_csv` | 由 `src/pipeline.py:30/51` 的 `PipelineConfig` 派生：`debug_data/03_reports_markdown{_ser_tab}`、`data/stock_data/subset.csv` |
 | 输出路径 | `output_dir` | `src/pipeline.py:39` `databases{_ser_tab}/chunked_reports`；后缀 `_ser_tab` 由 `PipelineConfig(serialized=True)`（`src/pipeline.py:25,28`）决定 |
@@ -259,9 +259,9 @@ subset.csv ──read_csv(213/216)──► df ──iterrows(219/225)──► 
 
 上游（谁调用它）：
 
-- `src/pipeline.py:17` `from src.text_splitter import TextSplitter`
-- `src/pipeline.py:171` `text_splitter = TextSplitter()`（`Pipeline.chunk_reports`，167–180）
-- `src/pipeline.py:175–179` `split_markdown_reports(all_md_dir=self.paths.reports_markdown_path, output_dir=self.paths.documents_dir, subset_csv=self.paths.subset_path)`
+- `src/pipeline.py:17` `from chunking.splitter import TextSplitter`
+- `src/pipeline.py:178` `text_splitter = TextSplitter()`（`Pipeline.chunk_reports`，174–186）
+- `src/pipeline.py:182–186` `split_markdown_reports(all_md_dir=self.paths.reports_markdown_path, output_dir=self.paths.documents_dir, subset_csv=self.paths.subset_path)`
 - 内部调用：`src/chunking/splitter.py:235` → `split_markdown_file`；`src/chunking/splitter.py:246` → `split_markdown_pages`；
   `src/chunking/splitter.py:162` / `188` → `_build_page_line_map`；
   `src/chunking/splitter.py:121` → `_split_report`（死）；`src/chunking/splitter.py:47` → `_get_serialized_tables_by_page`（死）；
@@ -274,8 +274,8 @@ subset.csv ──read_csv(213/216)──► df ──iterrows(219/225)──► 
 - `tiktoken.get_encoding`（71）；`RecursiveCharacterTextSplitter.from_tiktoken_encoder`（78）、`.split_text`（83）
 - `json.load`（46、118）、`json.dump`（127、250）
 - `re.match`（141、193）、`Path.glob`（105、232）、`Path.mkdir`（123、233）、`os.path.splitext`（220）、`os.path.exists`（210）
-- 产物消费者：`src/indexing/ingestion.py:50` `report.get("content", {}).get("chunks", [])`，读 `page`(57) / `lines`(58) / `text`(51)；
-  `src/indexing/ingestion.py:74` `report.get("content", {}).get("pages", [])` 读整页（PDR）；`src/indexing/ingestion.py:33/39/48` 读 `metainfo.company_name` / `sha1` / `file_name`。
+- 产物消费者：`src/indexing/ingestion.py:51` `report.get("content", {}).get("chunks", [])`，读 `page`(58) / `lines`(59) / `text`(52)；
+  `src/indexing/ingestion.py:77` `report.get("content", {}).get("pages", [])` 读整页（PDR）；`src/indexing/ingestion.py:34/49/50` 读 `metainfo.company_name` / `sha1` / `file_name`。
 
 ## 6. 注意事项 / 坑
 
@@ -284,7 +284,7 @@ subset.csv ──read_csv(213/216)──► df ──iterrows(219/225)──► 
   「按页分块 + 表格插入」这条能力线上**实际不存在**。
 - `src/chunking/splitter.py:10` **源码与注释不符**：类注释写「支持按页分块、表格插入、token统计等」，
   但活路径按**行**分块、**不插表格**、**不统计 token**（`count_tokens` 仅死代码调用）。
-- **`include_serialized_tables` 参数已不在源码中**：源码里 grep 零命中，仅作为历史参数残留在文档 `docs/pipeline_analysis_report.md:215` 与 `docs/src/README.md:127`。
+- **`include_serialized_tables` 参数已不在源码中**：源码里 grep 零命中，仅作为历史参数残留在文档 `docs/pipeline_analysis_report.md`（§6.4）与 `docs/src/README.md`。
   现行对应物是 `split_all_reports` 的 `serialized_tables_dir`（94）与 `_split_report` 的 `serialized_tables_report_path`（37）。
   即使把 `include_serialized_tables=True` 传给 `split_markdown_reports`，也只会被 `**kwargs` 语义之外的多余实参 `TypeError` 拒绝——
   **活路径没有任何表格插入开关**。
@@ -294,7 +294,7 @@ subset.csv ──read_csv(213/216)──► df ──iterrows(219/225)──► 
 - `src/chunking/splitter.py:177` **疑似缺陷**：`i += chunk_size - chunk_overlap`，若调用方传 `chunk_overlap >= chunk_size` → 死循环；
   方法内无任何参数校验（`split_markdown_reports:235` 也不校验）。
 - `src/chunking/splitter.py:171` **语义坑**：无 `# Page N` 标记时 `page` 被赋成 **markdown 行号**，
-  字段名却叫 `page`；`src/indexing/ingestion.py:57` 原样透传后，`src/qa/processor.py:94` 记 `page_index = page`、`:426` 提交时再 `-1`，会得到离谱页码。
+  字段名却叫 `page`；`src/indexing/ingestion.py:58` 原样透传后，`src/qa/processor.py:107` 记 `page_index = page`、`:449` 提交时再 `-1`，会得到离谱页码。
   注意 PDR 的 `split_markdown_pages:189–190` 在这种文件上返回 `[]`，**不会**产生错误的整页——两条路径对「无标记文件」的处理不一致，属已知取舍。
 - `src/chunking/splitter.py:19` `table['page']` 无保护（16 行只判 `'serialized'`），缺 `page` 键即 `KeyError`。
 - `src/chunking/splitter.py:59–64` 表格 chunk 结构缺 `lines`，与 content chunk 不一致；
@@ -303,7 +303,7 @@ subset.csv ──read_csv(213/216)──► df ──iterrows(219/225)──► 
   但语义脆弱，应写 `'sha1' in df.columns`。
 - `src/chunking/splitter.py:221/227` `row['company_name']` 未校验列存在；230 行的友好报错不覆盖这种情况（抛裸 `KeyError`）。
 - `src/chunking/splitter.py:210` `subset_csv` 路径不存在时**静默**跳过元数据，产出 `sha1=""` / `company_name=""` 的 JSON，
-  下游 `src/indexing/ingestion.py:33` 会按空公司名分组。
+  下游 `src/indexing/ingestion.py:34` 会按空公司名分组。
 - `src/chunking/splitter.py:243–248` **PDR 的字段契约**：`pages` 每页都带 `sha1`/`file_name`，且 `if page["text"].strip()` 丢掉空白页；
   这意味着 `pages` 条数一般小于 `chunks` 条数（实测中芯国际 290 页 / 377 chunk），**不要用页数去校验 chunk 数**。
   另外 `md_path.name` 是带扩展名的文件名，与 `metainfo.file_name` 同值。
@@ -314,10 +314,10 @@ subset.csv ──read_csv(213/216)──► df ──iterrows(219/225)──► 
 - `src/chunking/splitter.py:95–103` docstring 称「对每个报告进行文本分块」，但实际是**原地修改**输入 dict（66）并另写文件（126）。
 - `src/chunking/splitter.py:105/232` 均只 glob 顶层，不递归；子目录里的报告会被静默漏掉。
 - `src/chunking/splitter.py:130/251/252` 全部用 `print`（本模块未引入 `logging`），无法被 `src/pipeline.py` 的日志体系收敛。
-- `src/chunking/splitter.py:150/198` `chunk_size` / `chunk_overlap` 虽可传参，但 `src/pipeline.py:175–179` 未透传，
+- `src/chunking/splitter.py:150/198` `chunk_size` / `chunk_overlap` 虽可传参，但 `src/pipeline.py:182–186` 未透传，
   线上锁死 30 行 / 5 行重叠；改分块粒度必须改源码。
 - `src/chunking/splitter.py:88` 与 `src/chunking/splitter.py:32` 的 `length_tokens` 只存在于死支线，
-  消费方 `src/indexing/ingestion.py:50–58` 也未读取该字段——**不要假设 `chunked_reports/*.json` 里有 token 统计**。
+  消费方 `src/indexing/ingestion.py:51–59` 也未读取该字段——**不要假设 `chunked_reports/*.json` 里有 token 统计**。
 
 ## 7. 最小使用示例
 
@@ -325,7 +325,7 @@ subset.csv ──read_csv(213/216)──► df ──iterrows(219/225)──► 
 
 ```python
 from pathlib import Path
-from src.text_splitter import TextSplitter
+from chunking.splitter import TextSplitter
 
 ts = TextSplitter()
 ts.split_markdown_reports(
@@ -358,7 +358,7 @@ python main.py process-reports --config ser_tab   # 走 databases_ser_tab / 03_r
 python main.py process-reports --force    # 输入指纹未变时强制重建
 ```
 
-`main.py` 没有 `chunk-reports` 子命令，分块只能通过 `process-reports` 触发（`src/cli.py:74` `process_reports`
-→ `src/pipeline.py:382` `process_parsed_reports` → `src/pipeline.py:418` `self.chunk_reports()`）。
+`main.py` 没有 `chunk-reports` 子命令，分块只能通过 `process-reports` 触发（`src/cli.py:107` `process_reports`
+→ `src/pipeline.py:394` `process_parsed_reports` → `src/pipeline.py:430` `self.chunk_reports()`）。
 
-对应调度代码：`src/pipeline.py:167` `chunk_reports` → `src/pipeline.py:175` `split_markdown_reports`。
+对应调度代码：`src/pipeline.py:174` `chunk_reports` → `src/pipeline.py:182` `split_markdown_reports`。

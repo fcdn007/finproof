@@ -1,8 +1,8 @@
 # docling_parser.py 分析报告
 
 > 面向：需要理解「PDF 年报 → 结构化 JSON」这一段、并要排查 Docling 配置、元数据匹配、页序问题的开发者。
-> 覆盖：`src/parsing/docling_parser.py`（共 559 行），即解析层「路径 A」（本地 Docling 解析）。
-> 最后更新：2026-10-08
+> 覆盖：`src/parsing/docling_parser.py`（559 行），即解析层「路径 A」（本地 Docling 解析）。
+> 最后更新：2026-11-30
 
 ## 0. 一句话定位
 
@@ -12,7 +12,7 @@
 ```
 data/stock_data/pdf_reports/*.pdf          data/stock_data/subset.csv (sha1,file_name,company_name)
           │                                           │
-          │                                  PDFParser._parse_csv_metadata (53–77)
+          │                                  PDFParser._parse_csv_metadata (54–77)
           │                                           ▼
           │                          metadata_lookup = {stem: {sha1, company_name}}
           ▼                                           │
@@ -29,7 +29,7 @@ PDFParser.process_documents (108–133)
           ▼
 debug_data/01_parsed_reports/{stem}.json      debug_data/01_parsed_reports_debug/{name}.json
           ▼
-parsed_reports_merging.PageTextPreparation（下游：规整成 markdown，见 docs/src/parsed_reports_merging.md）
+parsed_merger.PageTextPreparation（下游：规整成 markdown，见 docs/src/parsing/parsed_merger.md）
 ```
 
 ## 1. 模块职责
@@ -37,7 +37,7 @@ parsed_reports_merging.PageTextPreparation（下游：规整成 markdown，见 d
 - **是什么**：Docling 的封装层。负责 PDF→docling 文档对象→自定义 JSON 的转换、CSV 元数据（sha1/company_name）注入、
   页号连续化、表格渲染成 markdown/HTML、图片块子文本提取，以及顺序/多进程两种运行方式。
 - **不是什么**：不做 markdown 规整与清洗（那是 `src/parsing/parsed_merger.py`）；不做分块（`src/chunking/splitter.py`）、
-  不做向量化（`src/indexing/ingestion.py`）；不下载模型（下载由 `src/pipeline.py:108` 的 `download_docling_models` 触发）；
+  不做向量化（`src/indexing/ingestion.py`）；不下载模型（下载由 `src/pipeline.py:117` 的 `download_docling_models` 触发）；
   不调用 MinerU（那是 `src/parsing/mineru_parser.py`，走路径 B）。
 
 对外符号清单：
@@ -73,13 +73,13 @@ parsed_reports_merging.PageTextPreparation（下游：规整成 markdown，见 d
 | `csv_metadata_path` | `None` | `subset.csv`；非空时立即解析为 `metadata_lookup` |
 
 - `src/parsing/docling_parser.py:42` `self.doc_converter = self._create_document_converter()`——构造即初始化 Docling 转换器，较重（会加载后端）。
-- `src/parsing/docling_parser.py:45` `self.debug_data_path = None`，由调用方构造后赋值（`src/pipeline.py:126`、`src/pipeline.py:301`）。
+- `src/parsing/docling_parser.py:45` `self.debug_data_path = None`，由调用方构造后赋值（`src/pipeline.py:135`、`src/pipeline.py:324`）。
 
 方法一览：
 
 | 方法 | 行号 | 作用 | 输入 | 输出 |
 |---|---|---|---|---|
-| `_parse_csv_metadata`（`@staticmethod`） | 53–77 | 读 `subset.csv` 建 lookup | csv 路径 | `{stem: {sha1, company_name}}` |
+| `_parse_csv_metadata`（`@staticmethod`） | 54–77 | 读 `subset.csv` 建 lookup | csv 路径 | `{stem: {sha1, company_name}}` |
 | `_create_document_converter` | 79–102 | 构建 `DocumentConverter` | — | `DocumentConverter` |
 | `convert_documents` | 104–106 | 调 `convert_all`（惰性） | `List[Path]` | `Iterable[ConversionResult]` |
 | `process_documents` | 108–133 | 逐结果装配 + 写 JSON | conv_results | `(success_count, failure_count)` |
@@ -174,7 +174,7 @@ parsed_reports_merging.PageTextPreparation（下游：规整成 markdown，见 d
 ## 3. 数据流
 
 ```
-subset.csv ──_parse_csv_metadata(53)──► metadata_lookup
+subset.csv ──_parse_csv_metadata(54)──► metadata_lookup
                                             │
 pdf_reports/*.pdf ──┐                       │
                     ▼                       ▼
@@ -191,7 +191,7 @@ pdf_reports/*.pdf ──┐                       │
                                                                ▼
                                           debug_data/01_parsed_reports/{stem}.json
                                                                ▼
-                                   parsed_reports_merging.PageTextPreparation.export_to_markdown
+                                   parsed_merger.PageTextPreparation.export_to_markdown
                                                                ▼
                                           debug_data/03_reports_markdown/{sha1_name}.md
 ```
@@ -208,20 +208,20 @@ pdf_reports/*.pdf ──┐                       │
 | 项目内模块 | 无 `src.*` 导入；被 `src/pipeline.py` 导入 | 见 §5 |
 | 环境变量 | `OMP_NUM_THREADS` | `src/parsing/docling_parser.py:51`，仅 `num_threads is not None` 时设置 |
 | 环境变量（间接） | `HF_ENDPOINT` | Docling 模型下载走 HF 镜像，由 `.env` 提供 |
-| 文件/目录 | `csv_metadata_path`(64) / `output_dir`(110,126) / `debug_data_path`(299) | 实际路径由 `src/pipeline.py:23–51` 的 `PipelineConfig` 派生：`01_parsed_reports`、`01_parsed_reports_debug`、`subset.csv` |
+| 文件/目录 | `csv_metadata_path`(64) / `output_dir`(110,126) / `debug_data_path`(299) | 实际路径由 `src/pipeline.py:24–56` 的 `PipelineConfig` 派生：`01_parsed_reports`、`01_parsed_reports_debug`、`subset.csv` |
 | 模块级常量 | `_log = logging.getLogger(__name__)`（16） | 全部日志走 `_log`，无 `print` |
 
 ## 5. 调用关系
 
 上游（谁调用它）：
 
-- `src/pipeline.py:13` `from src.pdf_parsing import PDFParser`
-- `src/pipeline.py:111–112` `download_docling_models`：`PDFParser(output_dir=here())` + `parse_and_export(input_doc_paths=[here()/"src/dummy_report.pdf"])`
-- `src/pipeline.py:122–134` `parse_pdf_reports_parallel`：`PDFParser(output_dir=self.paths.parsed_reports_path, csv_metadata_path=self.paths.subset_path)` → `parse_and_export_parallel(...)`
-- `src/pipeline.py:297–303` `parse_pdf_reports(parallel=False)` 分支：`PDFParser(...)` → `parse_and_export(...)`
+- `src/pipeline.py:14` `from parsing.docling_parser import PDFParser`
+- `src/pipeline.py:117–121` `download_docling_models`：`PDFParser(output_dir=here())` + `parse_and_export(input_doc_paths=[here()/"src/dummy_report.pdf"])`
+- `src/pipeline.py:123–144` `parse_pdf_reports_parallel`：`PDFParser(output_dir=self.paths.parsed_reports_path, csv_metadata_path=self.paths.subset_path)` → `parse_and_export_parallel(...)`
+- `src/pipeline.py:317–327` `parse_pdf_reports(parallel=False)` 分支：`PDFParser(...)` → `parse_and_export(...)`
 - `src/parsing/docling_parser.py:234` `executor.submit(_process_chunk, ...)`（内部）
 - `src/parsing/docling_parser.py:29` `_process_chunk` → `parser.parse_and_export(pdf_paths)`（内部）
-- `JSONReportProcessor` 无外部调用点，只被 `src/parsing/docling_parser.py:117` 实例化
+- `JsonReportProcessor` 无外部调用点，只被 `src/parsing/docling_parser.py:117` 实例化
 - `JsonReportProcessor.export_to_markdown`（546）**无任何调用点**
 
 下游（它调用谁）：
@@ -263,7 +263,7 @@ pdf_reports/*.pdf ──┐                       │
 
 ```python
 from pathlib import Path
-from src.pdf_parsing import PDFParser
+from parsing.docling_parser import PDFParser
 
 parser = PDFParser(
     output_dir=Path("debug_data/01_parsed_reports"),
@@ -282,4 +282,4 @@ python main.py parse-pdfs --sequential    # 顺序，便于调试
 python main.py download-models            # 首次下载 Docling 模型
 ```
 
-对应调度代码：`src/pipeline.py:281` `parse_pdf_reports` → `src/pipeline.py:293`（并行）或 `src/pipeline.py:303`（顺序）。
+对应调度代码：`src/pipeline.py:295` `parse_pdf_reports` → `src/pipeline.py:316`（并行）或 `src/pipeline.py:326`（顺序）。

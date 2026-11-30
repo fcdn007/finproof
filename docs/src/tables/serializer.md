@@ -1,8 +1,8 @@
 # serializer.py 分析报告
 
 > 面向：需要理解「已解析报告的表格 → LLM 结构化成上下文自洽信息块」这一段、并要排查 OpenAI 结构化输出、并发写回、序列化 Schema 问题的开发者。
-> 覆盖：`src/tables/serializer.py`（共 338 行），即表格序列化层（`gpt-4o-mini` + 异步批处理）。
-> 最后更新：2026-10-08
+> 覆盖：`src/tables/serializer.py`（338 行），即表格序列化层（`gpt-4o-mini` + 异步批处理）。
+> 最后更新：2026-11-30
 
 ## 0. 一句话定位
 
@@ -25,7 +25,7 @@ TableSerializer.async_serialize_tables (164–219)   ← async，逐表构造 qu
    │   ├─ _get_table_context (51–106)   同页前后各最多 3 块文本
    │   ├─ table_info["html"] (180)      表本体
    │   ▼
-   │  AsyncOpenaiProcessor.process_structured_ouputs_requests (src/llm/api.py:534)
+   │  AsyncOpenaiProcessor.process_structured_ouputs_requests (src/llm/api.py:534–671)
    │     model='gpt-4o-mini' (193)，response_format=TableBlocksCollection (197)，
    │     preserve_requests=False / preserve_results=False (198–199)
    │     → temp/async_llm_requests_{thread_id}.jsonl → …results_{thread_id}.jsonl → 删除 (241–242)
@@ -146,7 +146,7 @@ src/chunking/splitter.py:12 _get_serialized_tables_by_page（按页产出 serial
 - `src/tables/serializer.py:142` `_serialize_table` 内部**再次**用 `next(...)` 查同一张表取 `html`，
   与 `_get_table_context:53` 的查找重复（两次线性扫描）。
 - 该方法是**逐表串行**的，无并发、无进度条、无异常隔离：任一表失败（网络/解析）即整份报告中断。
-- **全仓库无调用点**（`grep -rn "serialize_tables" src/ main.py` 只命中定义 151、`src/pipeline.py:199` 同名但不同类的方法）。
+- **全仓库无调用点**（`grep -rn "serialize_tables" src/ main.py` 只命中定义 151、`src/pipeline.py:213` 同名但不同类的方法）。
 
 ##### `async_serialize_tables(json_report, requests_filepath, results_filepath)`（164–219）
 
@@ -155,18 +155,18 @@ src/chunking/splitter.py:12 _get_serialized_tables_by_page（按页产出 serial
 - `src/tables/serializer.py:192–203` 一次提交整批：
   `AsyncOpenaiProcessor().process_structured_ouputs_requests(model='gpt-4o-mini', temperature=0, ...)`，
   并强制 `preserve_requests=False, preserve_results=False`（198–199）。方法内部实现见
-  `src/llm/api.py:534–660`：先把请求写成 JSONL、用 `process_api_requests_from_file` 并发跑、
+  `src/llm/api.py:534–671`：先把请求写成 JSONL、用 `process_api_requests_from_file` 并发跑、
   连同一个 `monitor_progress` 协程轮询结果文件行数。
 - 该底层每次调用会 `self._get_unique_filepath(...)`（`src/llm/api.py:571–572`），
   即传进来的文件名可能被加后缀去重；因此 `process_file` 收尾的 `os.remove(requests_filepath)`
   只能删掉**原文件名**，被去重的副本会残留（见 §6）。
-- 结果解析（`src/llm/api.py:622–643`）：逐行 `json.loads`，失败只 `print` 并 `continue`；
+- 结果解析（`src/llm/api.py:621–648`）：逐行 `json.loads`，失败只 `print` 并 `continue`；
   `finish_reason != "stop"` 只 `[WARNING]`；`answer` 解析失败时置为**字符串 `""`**（不是 dict）。
 - 回填（`src/tables/serializer.py:206–217`）：`zip(table_indices, results)` 按序配对；
   `src/tables/serializer.py:209–213` 重建 `new_table`，在遇到 `key == "html"` 的**同时**插入
   `new_table["serialized"] = result["answer"]`——即 `serialized` 键的**位置紧跟 `html` 之后**；
   随后 `src/tables/serializer.py:215–217` 按下标替换回 `json_report["tables"][i]`。
-- **关键错配**：底层返回的元素是 `{'question': ..., 'answer': ...}`（`src/llm/api.py:641–643`），
+- **关键错配**：底层返回的元素是 `{'question': ..., 'answer': ...}`（`src/llm/api.py:650–653`），
   所以写回的是**整个 `{question, answer}` 字典**，而 `serialize_tables`（161）写回的是 `send_message` 的
   返回值（即 Pydantic `model_dump()` 的结果，含 `information_blocks` 等）。
   两条路径产出的 `tables[].serialized` **结构不同**，下游 `src/parsing/parsed_merger.py:403`
@@ -203,7 +203,7 @@ src/chunking/splitter.py:12 _get_serialized_tables_by_page（按页产出 serial
   **不重试、不中断**），然后从 `futures` 移除已完成项，`time.sleep(0.1)`（300）。
 - 轮询写法（`done()` 扫描 + `sleep`）等价于对每个 future 做串行 `done` 检查，**未使用 `as_completed`**；
   `max_workers=10`、每文件内部还有一次 API 批处理，实际并发受 API 限流
-  （`src/llm/api.py:548–549` `max_requests_per_minute=3500`、`max_tokens_per_minute=3_500_000`）约束。
+  （`src/llm/api.py:547–548` `max_requests_per_minute=3_500`、`max_tokens_per_minute=3_500_000`）约束。
 - `src/tables/serializer.py:302–303` 收尾排空日志队列并打印 `"Table serialization completed!"`——
   **无论有多少文件失败**都会打印这句成功文案。
 
@@ -248,10 +248,10 @@ process_file (221)
           │      └─ 上方全部文本 + 下方最多 3 块文本                 (87–104)
           ├─ query = before? + html + after?                        (183–190)
           └─ process_structured_ouputs_requests                     (192–203)
-                 ├─ 写 JSONL 请求文件                                (api_requests.py:569–573)
-                 ├─ process_api_requests_from_file + monitor_progress (api_requests.py:602–617)
-                 ├─ 逐行解析 answers，按 original_index 排序          (api_requests.py:620–650)
-                 └─ 删临时文件（preserve_*=False）                    (api_requests.py:651–655)
+                 ├─ 写 JSONL 请求文件                                (src/llm/api.py:571–579)
+                 ├─ process_api_requests_from_file + monitor_progress (src/llm/api.py:602–617)
+                 ├─ 逐行解析 answers，按 original_index 排序          (src/llm/api.py:618–653)
+                 └─ 删临时文件（preserve_*=False）                    (src/llm/api.py:655–659)
           ▼
       zip(table_indices, results) → new_table["serialized"] = result["answer"]   (206–213)
    ▼
@@ -269,17 +269,17 @@ json.dump(..., indent=2, ensure_ascii=False) 原地覆盖同一文件  (246–24
 
 | 类别 | 内容 | 说明 |
 |---|---|---|
-| 第三方库 | `openai==1.51.2` | `src/tables/serializer.py:8`（`from openai import OpenAI`）+ `src/llm/api.py:22–34`；结构化输出依赖 `beta.chat.completions.parse` |
+| 第三方库 | `openai==1.51.2` | `src/tables/serializer.py:8`（`from openai import OpenAI`）+ `src/llm/api.py:21–34`；结构化输出依赖 `beta.chat.completions.parse` |
 | 第三方库 | `pydantic==2.9.2` | `src/tables/serializer.py:7`、314–338；前向引用 `List["..."]` 依赖 v2 语义 |
-| 第三方库 | `tiktoken==0.8.0` | `src/tables/serializer.py:10` 导入；本文件唯一使用处是 133–134 的 `self.count_tokens`（`src/llm/api.py:78–85`，`o200k_base`），**结果未被使用** |
+| 第三方库 | `tiktoken==0.8.0` | `src/tables/serializer.py:10` 导入；本文件唯一使用处是 133–134 的 `self.count_tokens`（`src/llm/api.py:79–85`，`o200k_base`），**结果未被使用** |
 | 第三方库 | `tqdm==4.66.5` | `src/tables/serializer.py:11`；进度条（272–278）与 `process_messages` 的 `tqdm.write`（31） |
 | 第三方库 | `python-dotenv==1.0.1` | `src/tables/serializer.py:5` `load_dotenv`（本文件导入但**未直接调用**）；实际调用在 `src/llm/api.py:27` 的 `set_up_llm` |
 | 标准库 | `os`(1)、`json`(2)、`asyncio`(3)、`pathlib`(4)、`typing`(6)、`logging`(12)、`threading`(13)、`concurrent.futures`(14)、`queue`(15)、`time`(16) | `Literal`（6）与 `Union`、`Optional` 一并导入但本文件**均未使用** |
-| 项目内模块 | `src.api_requests`：`BaseOpenaiProcessor`(9)、`AsyncOpenaiProcessor`(9) | 见 §5 |
-| 环境变量 | `OPENAI_API_KEY` | 由 `src/llm/api.py:30`（同步）与 `src/llm/api.py:606`（异步）读取；`.env` 提供；异步路径还被 `src/llm/api.py:96`/`src/llm/api.py:92` 等同文件其它类间接使用 |
+| 项目内模块 | `llm.api`：`BaseOpenaiProcessor`(9)、`AsyncOpenaiProcessor`(9) | 见 §5 |
+| 环境变量 | `OPENAI_API_KEY` | 由 `src/llm/api.py:30`（同步）与 `src/llm/api.py:606`（异步）读取；`.env` 提供；同文件其它 Processor 也会间接使用 |
 | 环境变量（间接） | `DASHSCOPE_API_KEY`、`IBM_API_KEY` | 仅在同文件其它 Processor 使用，与本模块无关 |
 | 路径 | `./temp/`（38）、`./temp/async_llm_requests_{thread_id}.jsonl`（227）、`./temp/async_llm_results_{thread_id}.jsonl`（228） | 相对**工作目录**；`./temp` 在构造时创建，两个 JSONL 在 `process_file` 的 `finally` 中被删除（241–242） |
-| 路径 | `input_dir` | `src/pipeline.py:206–208` 传 `self.paths.parsed_reports_path`，即 `debug_data/01_parsed_reports`（`src/pipeline.py:47`） |
+| 路径 | `input_dir` | `src/pipeline.py:220–223` 传 `self.paths.parsed_reports_path`，即 `debug_data/01_parsed_reports`（`src/pipeline.py:48`） |
 | 请求端点 | `https://api.agicto.cn/v1/chat/completions` | 默认值在 `src/llm/api.py:547`；本模块**未覆盖**该参数 → 异步路径实际走 agicto 中转，而非 `api.openai.com` |
 | 模块级常量 | 无 logger 常量；每个实例自建 `'TableSerializer'` logger（40） | `propagate=False`，不写入根 logger |
 
@@ -287,25 +287,25 @@ json.dump(..., indent=2, ensure_ascii=False) 原地覆盖同一文件  (246–24
 
 上游（谁调用它）：
 
-- `src/pipeline.py:20` `from src.tables_serialization import TableSerializer`
-- `src/pipeline.py:199–210` `Pipeline.serialize_tables(max_workers=10)`：
+- `src/pipeline.py:21` `from tables.serializer import TableSerializer`
+- `src/pipeline.py:213–224` `Pipeline.serialize_tables(max_workers=10)`：
   `TableSerializer()` 后调 `serializer.process_directory_parallel(input_dir=self.paths.parsed_reports_path, max_workers=max_workers)`，
   最后 `print(f"Tables serialized in {self.paths.parsed_reports_path}")`。
-- `src/cli.py:44–53` CLI 命令 `serialize_tables`：`@click.option('--max-workers', default=10)`，
-  `root_path = _data_root()`（`src/cli.py:10`，返回 `here()/"data"/"stock_data"`）→ `Pipeline(root_path).serialize_tables(max_workers=max_workers)`（`src/cli.py:52`）。
+- `src/cli.py:46–54` CLI 命令 `serialize_tables`：`@click.option('--max-workers', default=10)`，
+  `root_path = _data_root()`（`src/cli.py:50`，函数定义在 `src/cli.py:12`，返回 `here()/"data"/"stock_data"`）→ `Pipeline(root_path).serialize_tables(max_workers=max_workers)`（`src/cli.py:54`）。
   对应命令行：`python main.py serialize-tables --max-workers 10`（Click 把函数名 `serialize_tables` 转成 `serialize-tables`）。
-- 开关联动：`src/pipeline.py:24` `PipelineConfig(serialized=...)` 由 `src/pipeline.py:55`
+- 开关联动：`src/pipeline.py:25` `PipelineConfig(serialized=...)` 由 `src/pipeline.py:61`
   `RunConfig.use_serialized_tables`（默认 `False`）驱动，决定 `02_merged_reports` / `03_reports_markdown`
-  目录名是否加 `_ser_tab` 后缀（`src/pipeline.py:27`、`src/pipeline.py:44–46`）——
+  目录名是否加 `_ser_tab` 后缀（`src/pipeline.py:28`、`src/pipeline.py:45–46`）——
   即**序列化与下游消费必须同一开关**，否则读到的目录不同。
 
 下游（它调用谁）：
 
-- `src/tables/serializer.py:9` `from src.api_requests import BaseOpenaiProcessor, AsyncOpenaiProcessor`
+- `src/tables/serializer.py:9` `from llm.api import BaseOpenaiProcessor, AsyncOpenaiProcessor`
 - `src/llm/api.py:21–34` `BaseOpenaiProcessor.__init__` / `set_up_llm`（父类构造、OpenAI client）
-- `src/llm/api.py:36–75` `BaseOpenaiProcessor.send_message`（同步结构化路径，`beta.chat.completions.parse`）
-- `src/llm/api.py:78–85` `BaseOpenaiProcessor.count_tokens`（133–134，结果丢弃）
-- `src/llm/api.py:534–660` `AsyncOpenaiProcessor.process_structured_ouputs_requests`（192–203）
+- `src/llm/api.py:36–76` `BaseOpenaiProcessor.send_message`（同步结构化路径，`beta.chat.completions.parse`）
+- `src/llm/api.py:79–85` `BaseOpenaiProcessor.count_tokens`（133–134，结果丢弃）
+- `src/llm/api.py:534–671` `AsyncOpenaiProcessor.process_structured_ouputs_requests`（192–203）
 - `asyncio.new_event_loop / set_event_loop / run_until_complete / close`（230–239）
 - `concurrent.futures.ThreadPoolExecutor`（271）、`future.add_done_callback`（282）、`future.result`（293）
 - `tqdm(...)`（272）、`tqdm.write(...)`（31）、`time.sleep(0.1)`（300）
@@ -313,10 +313,10 @@ json.dump(..., indent=2, ensure_ascii=False) 原地覆盖同一文件  (246–24
 
 被间接调用（本模块**不**直接 import）：
 
-- `src/parsing/parsed_merger.py:391–410` `_get_serialized_table_text` 消费 `tables[].serialized`
+- `src/parsing/parsed_merger.py:391–411` `_get_serialized_table_text` 消费 `tables[].serialized`
 - `src/chunking/splitter.py:12–35` `_get_serialized_tables_by_page` 消费 `tables[].serialized`
 - 未被调用的方法：`TableSerializer.serialize_tables`（151）与 `_send_serialization_request`（108）
-  全仓库无调用点（`grep -rn "serialize_tables" src/ main.py` 仅命中定义与 `src/pipeline.py:199` 的**同名不同类**方法）。
+  全仓库无调用点（`grep -rn "serialize_tables" src/ main.py` 仅命中定义与 `src/pipeline.py:213` 的**同名不同类**方法）。
 
 ## 6. 注意事项 / 坑
 
@@ -325,13 +325,13 @@ json.dump(..., indent=2, ensure_ascii=False) 原地覆盖同一文件  (246–24
   `response_format(**answer_parsed).model_dump()`（`src/llm/api.py:636–638`，含
   `subject_core_entities_list` / `relevant_headers_list` / `information_blocks`，与同步路径 161 行写
   `send_message` 的 `message.parsed.dict()` 同构）；但一旦 `answer_content` 不是合法 JSON，
-  `src/llm/api.py:639–640` 把 `answer` 置为**字符串 `""`** 并照样 append —— 此时
+  `src/llm/api.py:639–641` 把 `answer` 置为**字符串 `""`** 并照样 append —— 此时
   `tables[].serialized` 是 `""`，下游 `src/parsing/parsed_merger.py:403` / `src/chunking/splitter.py:25`
-  取 `["information_blocks"]` 会 `TypeError`（字符串不可下标）；写回侧只 `print` 该错误（`src/llm/api.py:639`），
+  取 `["information_blocks"]` 会 `TypeError`（字符串不可下标）；写回侧只 `print` 该错误（`src/llm/api.py:640`），
   不抛异常，`process_file` 的 `except`（252–254）也捕获不到。
 - `src/tables/serializer.py:206` **疑似缺陷（静默丢表）**：`zip(table_indices, results)` 长度不等时
-  以**较短者**为准。底层解析失败的行会 `continue`（`src/llm/api.py:628–631`）或把 `answer` 置为
-  `""`（`src/llm/api.py:637–640`），但 `validated_data_list` 仍逐条 append，
+  以**较短者**为准。底层解析失败的行会 `continue`（`src/llm/api.py:624–627`）或把 `answer` 置为
+  `""`（`src/llm/api.py:639–641`），但 `validated_data_list` 仍逐条 append，
   一旦有行解析失败被 `continue` 跳过，`len(results) < len(table_indices)`，
   末尾若干表格的 `serialized` **不会被写入**，且无任何告警。
 - `src/tables/serializer.py:66–70` + `87–88` **疑似缺陷（无匹配表格时上下文爆炸）**：
@@ -366,7 +366,7 @@ json.dump(..., indent=2, ensure_ascii=False) 原地覆盖同一文件  (246–24
   `process_messages` 仅在 `process_directory_parallel` 内被调用，直接用
   `serialize_tables` / `async_serialize_tables` 时日志会积压在 `message_queue` 中不输出。
 - `src/llm/api.py:75` `print(self.response_data)`（同步路径）绕过 tqdm 桥接，
-  在进度条运行时会打出乱行；异步底层同样有多处 `print`（`src/llm/api.py:625`、`src/llm/api.py:633–635`）。
+  在进度条运行时会打出乱行；异步底层同样有多处 `print`（`src/llm/api.py:626`、`src/llm/api.py:630–632`）。
 - `src/tables/serializer.py:308–312` `system_prompt` 末尾缺少句号且不是完整指令模板，
   实为「角色 + 任务」两段；真正的输出约束全部塞在 Pydantic `Field(description=...)`（317–338）里，
   改动 Schema 描述即等于改提示词，容易与 `system_prompt` 产生语义漂移。
@@ -383,7 +383,7 @@ json.dump(..., indent=2, ensure_ascii=False) 原地覆盖同一文件  (246–24
 ```python
 import json
 from pathlib import Path
-from src.tables_serialization import TableSerializer  # 需 .env 中 OPENAI_API_KEY
+from tables.serializer import TableSerializer  # 需 .env 中 OPENAI_API_KEY
 
 path = Path("debug_data/01_parsed_reports/【财报】中芯国际：中芯国际2024年年度报告.json")
 report = json.loads(path.read_text(encoding="utf-8"))
@@ -397,7 +397,7 @@ path.write_text(json.dumps(updated, indent=2, ensure_ascii=False), encoding="utf
 
 ```python
 from pathlib import Path
-from src.tables_serialization import TableSerializer
+from tables.serializer import TableSerializer
 
 serializer = TableSerializer()
 serializer.process_directory_parallel(
@@ -409,7 +409,7 @@ serializer.process_directory_parallel(
 常规入口（CLI）：
 
 ```bash
-python main.py serialize-tables --max-workers 10   # → src/pipeline.py:199 Pipeline.serialize_tables
-# 消费侧需同时打开开关：RunConfig.use_serialized_tables=True（src/pipeline.py:55），
-# 使目录名带 _ser_tab 后缀（src/pipeline.py:27,44–46），下游才读取序列化表格文本。
+python main.py serialize-tables --max-workers 10   # → src/pipeline.py:213 Pipeline.serialize_tables
+# 消费侧需同时打开开关：RunConfig.use_serialized_tables=True（src/pipeline.py:61），
+# 使目录名带 _ser_tab 后缀（src/pipeline.py:28,45–46），下游才读取序列化表格文本。
 ```

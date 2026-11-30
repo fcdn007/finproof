@@ -31,8 +31,8 @@ VectorRetriever.retrieve_by_company_name(269)     BM25Retriever.retrieve_by_comp
                                         ▼
                               [{distance, page, lines, text, sha1, file_name, relevance_score, combined_score}]
                                         ▼
-                              questions_processing.QuestionsProcessor.get_answer_for_company
-                              （src/qa/processor.py:141–170）
+                              qa.processor.QuestionsProcessor.get_answer_for_company
+                              （src/qa/processor.py:147–173）
 
 PDR 路径：两路在 116 / 293 行调用 find_parent_page(21) — 从 content.pages 里按 (sha1, page) 取整页
         ▼
@@ -291,13 +291,13 @@ bm25_dbs/{company}.pkl 或 {company}_aug.pkl ──► _index_path(66) ──►
                                    ▼
              LLMReranker.rerank_documents(471) ──► +relevance_score / combined_score
                                    ▼
-             reranked_results[:top_n]（480）──► questions_processing.QuestionsProcessor
-                                                  .get_answer_for_company（src/qa/processor.py:141–170）
+             reranked_results[:top_n]（480）──► qa.processor.QuestionsProcessor
+                                                  .get_answer_for_company（src/qa/processor.py:147–173）
                                    ▼
              src/llm/api.py 拼 prompt → LLM 作答 → Schema 校验
 ```
 
-> 注：最终 `answers*.json` 里的 `page_index` 是 **0-based**——`src/qa/processor.py:442` 把内部 1-based 页号做了 `-1`。
+> 注：最终 `answers*.json` 里的 `page_index` 是 **0-based**——`src/qa/processor.py:449` 把内部 1-based 页号做了 `-1`。
 > 因此 `page_index: 0` 表示报告第 1 页，属正常值，不是缺页或缺陷。
 > BM25 侧的 `.pkl` 文件名由 `index_variant` 决定：`content` → `{公司}.pkl`，`augmented` → `{公司}_aug.pkl`（`src/retrieval/hybrid.py:66–68`）。
 
@@ -312,8 +312,8 @@ bm25_dbs/{company}.pkl 或 {company}_aug.pkl ──► _index_path(66) ──►
 | 第三方库 | `python-dotenv==1.0.1` | `src/retrieval/hybrid.py:10` `load_dotenv`；在 159、208 调用 |
 | 第三方库 | `numpy` | `src/retrieval/hybrid.py:12`；278 转 `float32` 并 reshape，256 算余弦 |
 | 标准库 | `json`(1)、`logging`(2)、`typing`(3)、`pickle`(6)、`pathlib`(7)、`os`(11)、`hashlib`(14)、`time`(16) | `hashlib`（14）与 `import pandas as pd`（15）在本文件**完全未使用**（见 §6） |
-| 项目内模块 | `src.tokenization`(5) `tokenize_for_bm25` | BM25 query 与索引必须用**同一个**分词器，索引侧在 `src/indexing/ingestion.py:12` 导入同一函数 |
-| 项目内模块 | `src.reranking`(13) `LLMReranker` | `src/retrieval/hybrid.py:374` 构造，471 调 `rerank_documents` |
+| 项目内模块 | `indexing.tokenization`(5) `tokenize_for_bm25` | BM25 query 与索引必须用**同一个**分词器，索引侧在 `src/indexing/ingestion.py:12` 导入同一函数 |
+| 项目内模块 | `retrieval.reranking`(13) `LLMReranker` | `src/retrieval/hybrid.py:374` 构造，471 调 `rerank_documents` |
 | 运行期约定 | `bm25_dbs/{company}.pkl` / `{company}_aug.pkl` | 由 `src/indexing/ingestion.py:119–122` 写出；`index_variant` 决定读哪一套（66–68）。`{company}_aug.pkl` 需先跑 `main.py doc2query` 再跑 `build-bm25 --doc2query` |
 | 环境变量 | `DASHSCOPE_API_KEY` | `src/retrieval/hybrid.py:169`（dashscope 默认 provider 的唯一 key 来源）；`.env:5` 提供 |
 | 环境变量 | `OPENAI_API_KEY` | `src/retrieval/hybrid.py:162`、`210`；`.env:4` 提供 |
@@ -327,24 +327,24 @@ bm25_dbs/{company}.pkl 或 {company}_aug.pkl ──► _index_path(66) ──►
 
 上游（谁调用它）：
 
-- `src/qa/processor.py:5` `from src.retrieval import VectorRetriever, HybridRetriever`
-- `src/qa/processor.py:144–152` `llm_reranking or use_bm25_db` 时构造 `HybridRetriever(vector_db_dir=..., documents_dir=..., bm25_db_dir=..., use_bm25_db=..., llm_reranking=..., use_doc2query=...)`（`use_doc2query` 在 151）
-- `src/qa/processor.py:154–158` 两者都为假时构造 `VectorRetriever(vector_db_dir=..., documents_dir=...)`
+- `src/qa/processor.py:5` `from retrieval.hybrid import VectorRetriever, HybridRetriever`
+- `src/qa/processor.py:147–155` `llm_reranking or use_bm25_db` 时构造 `HybridRetriever(vector_db_dir=..., documents_dir=..., bm25_db_dir=..., use_bm25_db=..., llm_reranking=..., use_doc2query=...)`（`use_doc2query` 在 154）
+- `src/qa/processor.py:157–160` 两者都为假时构造 `VectorRetriever(vector_db_dir=..., documents_dir=...)`
 - `src/qa/processor.py:161` `full_context` 分支 → `retriever.retrieve_all(company_name)`
-- `src/qa/processor.py:164–170` 常规分支 → `retriever.retrieve_by_company_name(company_name=..., query=..., llm_reranking_sample_size=..., top_n=..., return_parent_pages=...)`
+- `src/qa/processor.py:167–173` 常规分支 → `retriever.retrieve_by_company_name(company_name=..., query=..., llm_reranking_sample_size=..., top_n=..., return_parent_pages=...)`
   ——**注意这是 `VectorRetriever`/`HybridRetriever` 的共享调用点**：`HybridRetriever` 有该参数，`VectorRetriever` 虽接受但**不使用** sample_size（见 §6）。
   该调用点不传 `recall_expansion`，因此走默认值 2。
 - `src/pipeline.py:542–561` `process_questions` 构造 `QuestionsProcessor` 并注入 `vector_db_dir=self.paths.vector_db_dir`(543)、`bm25_db_dir=self.paths.bm25_db_path`(557)、
   `use_doc2query=self.run_config.use_doc2query`(558)，其中 `548` 行透传 `parent_document_retrieval=self.run_config.parent_document_retrieval`（PDR 的总开关）。
-- `src/pipeline.py:572–599` `answer_single_question` 走同一条注入路径（579–597，`558` 同款 `use_doc2query` 透传位于 595）。
+- `src/pipeline.py:572–593` `_build_processor` 构造 `QuestionsProcessor`，供 `answer_single_question`（638，645 调用）与 `answer_conversation` 复用同一条注入路径（574–593，`use_doc2query` 透传位于 590）。
 - `BM25Retriever` **没有外部直接调用点**，只由 `src/retrieval/hybrid.py:370–373` 在 `HybridRetriever` 内部实例化（`index_variant` 由 `use_doc2query` 决定）
 - `VectorRetriever.set_up_llm`（205）只被本文件的 `get_strings_cosine_similarity`（252）调用
 - `VectorRetriever.get_strings_cosine_similarity`（250）在全仓库**无任何调用点**（`grep -rn` 仅命中定义与 `src/retrieval/hybrid.py:252` 内部）→ 死代码
 
 下游（它调用谁）：
 
-- `src.tokenization.tokenize_for_bm25(query)`（86）
-- `src.reranking.LLMReranker()`（374）与 `.rerank_documents(...)`（471）
+- `indexing.tokenization.tokenize_for_bm25(query)`（86）
+- `retrieval.reranking.LLMReranker()`（374）与 `.rerank_documents(...)`（471）
 - `rank_bm25.BM25Okapi` 实例的 `.get_scores(tokenized_query)`（101）
 - `faiss.read_index(str(faiss_path))`（237）、`faiss.Index.search(x=..., k=...)`（287）
 - `dashscope.api_key` 赋值（169）、`dashscope.TextEmbedding.call(model=..., input=[text])`（184–187）
@@ -360,12 +360,12 @@ bm25_dbs/{company}.pkl 或 {company}_aug.pkl ──► _index_path(66) ──►
 - **PDR 曾静默失效（已修复）**：修复前 `src/indexing/ingestion.py` 写出的 `company_documents/{company}.json` 只有
   `{"metainfo": {...}, "content": {"chunks": [...]}}`，**没有 `pages` 键**，于是 `pages = document["content"].get("pages", [])` 恒为空、
   `parent_page` 恒 `None`、`if return_parent_pages and parent_page` 恒假——`return_parent_pages=True` 实际返回分块，
-  配置项 `parent_document_retrieval=True`（`src/pipeline.py:619`、`630`）形同虚设。
+  配置项 `parent_document_retrieval=True`（`src/pipeline.py:666`、`677`）形同虚设。
   修复后：`src/indexing/ingestion.py:67–87` 合并 `content.pages` 并写入 `src/indexing/ingestion.py:203`，检索侧新增
   `find_parent_page`（21–40）按 `(sha1, page)` 匹配，两路各在 116 / 293 行调用。
   **同公司多报告时只比页码会串号**（每份报告都从第 1 页开始），sha1 匹配才是唯一性来源。
 - **PDR 整页结果缺来源字段（已修复）**：原 BM25 分支（旧 111–119）与向量分支（旧 284–292）只返回 `{distance, page, text}`，
-  下游 `_extract_references`（`src/qa/processor.py:83–95`）按 `result.get("sha1", "")` 取值只能拿到空串，
+  下游 `_extract_references`（`src/qa/processor.py:96–108`）按 `result.get("sha1", "")` 取值只能拿到空串，
   于是 `answers*.json` 的 `references[].pdf_sha1` 为空。现在两路整页结果都带 `sha1` / `file_name`：
   `src/retrieval/hybrid.py:122–128`（BM25）与 `298–304`（向量），值为 `parent_page.get("sha1") or chunk.get("sha1", "")`、
   整页 `file_name` 缺失时同样回退到 chunk。**实测**：两路 PDR 结果都带回 `sha1`（如 `stock_10001`）与
@@ -389,7 +389,7 @@ bm25_dbs/{company}.pkl 或 {company}_aug.pkl ──► _index_path(66) ──►
 
 - `src/retrieval/hybrid.py:59` + `66–68` **`index_variant` 没有合法性校验（新增注意）**：只有精确等于 `"augmented"` 才读 `_aug.pkl`，其它任何字符串（含大小写/拼写错误）都静默读 `{company}.pkl`。
   且这是**读侧选择**：`use_doc2query=True` 但库中只有 content 索引时，`src/retrieval/hybrid.py:92–94` 只 `_log.warning` 后 `continue`，
-  最终由 `src/qa/processor.py:174` 抛 `ValueError("No relevant context found")`，报错信息完全看不出「是 `_aug.pkl` 缺失」。
+  最终由 `src/qa/processor.py:177` 抛 `ValueError("No relevant context found")`，报错信息完全看不出「是 `_aug.pkl` 缺失」。
 - `src/retrieval/hybrid.py:370–373` **`use_doc2query` 的建库顺序（新增注意）**：它只切 BM25 的读文件后缀，不会自动建索引。
   正确顺序是先 `python main.py doc2query`（把问题写回 `chunked_reports/*.json`），再 `python main.py build-bm25 --doc2query`（或 `process-reports --doc2query`）生成 `_aug.pkl`；
   顺序颠倒或跳过第一步时，`build_augmented_text` 拿不到问题、`_aug.pkl` 只是普通索引的副本（`src/indexing/ingestion.py:114–117` 不报错）。
@@ -402,7 +402,7 @@ bm25_dbs/{company}.pkl 或 {company}_aug.pkl ──► _index_path(66) ──►
   BM25 库与 chunks 数量不一致时会静默错位或 `IndexError`；现在直接抛 `RuntimeError` 并提示「删除 pkl 后重跑」。
   仍要注意：该校验只在**检索时**触发，`src/pipeline.py:497–516` 的 mtime 自愈只能覆盖「BM25 早于分块」这一种情况。
 - `src/retrieval/hybrid.py:338` **仍未加默认值**：`retrieve_all` 用 `document["content"]["pages"]`，PDR 修复后新产物都带 `pages`，
-  但**修复前建的旧 `company_documents`** 会让 `full_context=True`（`src/qa/processor.py:160–161`）直接 `KeyError: 'pages'`；重建数据库即可。
+  但**修复前建的旧 `company_documents`** 会让 `full_context=True`（`src/qa/processor.py:163–164`）直接 `KeyError: 'pages'`；重建数据库即可。
 - `src/retrieval/hybrid.py:343` **语义可疑**：`retrieve_all` 给每条结果硬编码 `"distance": 0.5`，
   下游 `src/retrieval/reranking.py:326–330` 的 `combined_score = llm_weight*s + (1-llm_weight)*distance` 会因此把 0.5 当成真实向量相似度参与加权。
 - `src/retrieval/hybrid.py:112` / `289` **命名与语义相反**：字段叫 `distance`，实际存的是「越大越相关」的分（BM25 分 / FAISS 内积）。
@@ -410,8 +410,8 @@ bm25_dbs/{company}.pkl 或 {company}_aug.pkl ──► _index_path(66) ──►
   「归一化后的距离（越大越相关）」，与本文件的用法一致，**只剩字段名有误导性**。
 - `src/retrieval/hybrid.py:269` **签名与实现不符**：返回类型标注 `List[Tuple[str, float]]`，实际返回 `List[Dict]`（298–315）；
   参数 `llm_reranking_sample_size: int = None` 在方法体内**完全未使用**（默认值还是 `None` 而非整数）。
-  由于 `src/qa/processor.py:164–170` 是 `VectorRetriever`/`HybridRetriever` 的共享调用点，
-  **当 `llm_reranking=False and use_bm25_db=False` 时 `top_n=self.top_n_retrieval`**（`src/qa/processor.py:167`），
+  由于 `src/qa/processor.py:167–173` 是 `VectorRetriever`/`HybridRetriever` 的共享调用点，
+  **当 `llm_reranking=False and use_bm25_db=False` 时 `top_n=self.top_n_retrieval`**（`src/qa/processor.py:171`），
   即向 `VectorRetriever.retrieve_by_company_name` 的 `top_n` 传 `top_n_retrieval`，最终只返回这么多条候选，**不做重排**。
 - `src/retrieval/hybrid.py:460` **RRF 截断位置**：融合结果按归一化 RRF 分降序后取前 `llm_reranking_sample_size` 条；
   两路各 60 条的池子去重后通常多于 30，所以「第 31–60 名」的块确实可能挤进重排池，这也是放大真正生效的地方。
@@ -425,9 +425,9 @@ bm25_dbs/{company}.pkl 或 {company}_aug.pkl ──► _index_path(66) ──►
   `documents_dir`（一家公司一份大 JSON，PDR 后还多了 290 页整页文本，单文件更大）；`QuestionsProcessor` 每问答一题都新建检索器
   （`src/qa/processor.py:144–158`），因此是**每问题一次全量扫描**，且与 `VectorRetriever._load_dbs`（构造期加载）不对称。
 - `src/retrieval/hybrid.py:152` **内存/耗时坑**：`VectorRetriever.__init__` 即加载目录下全部 JSON 与全部 FAISS 索引，
-  再叠加 `src/retrieval/reranking.py:120–135` 的 reranker 初始化（内含 dashscope key 赋值）；`src/pipeline.py:600` 用 `[计时] QuestionsProcessor 初始化耗时` 观测。
+  再叠加 `src/retrieval/reranking.py:120–135` 的 reranker 初始化（内含 dashscope key 赋值）；`src/pipeline.py:647` 用 `[计时] QuestionsProcessor 初始化耗时` 观测。
 - `src/retrieval/hybrid.py:92–94` **静默降级**：BM25 索引缺失只 `_log.warning` 并 `continue`，
-  最终可能返回空列表；调用方 `src/qa/processor.py:174` 才抛 `ValueError("No relevant context found")`，
+  最终可能返回空列表；调用方 `src/qa/processor.py:177` 才抛 `ValueError("No relevant context found")`，
   **报错信息丢失了「到底缺哪个索引（content 还是 `_aug`）」这一关键线索**（日志里的 `variant=` 是唯一线索）。
 - `src/retrieval/hybrid.py:224–240` 同样静默降级：JSON/FAISS 任一步失败都只记日志后 `continue`，
   公司不在 `all_dbs` 里时表现为 272–275 行的 `No report found`，**误导排查方向**（真实原因是索引损坏/公司名不一致）。
@@ -443,7 +443,7 @@ bm25_dbs/{company}.pkl 或 {company}_aug.pkl ──► _index_path(66) ──►
   `llm_reranking=True` 或 `use_bm25_db=True` 时只会用 `HybridRetriever`（`src/pipeline.py:542–561` 的配置即如此），**OpenAI embedding 永远走不到**。
 - `src/retrieval/hybrid.py:434` 起全部用 `print` 输出计时，无 `_log` 与级别控制，批量问答复用时日志会与并发输出交错。
 - `src/retrieval/hybrid.py:456` BM25 路同样透传 `return_parent_pages`，PDR 修复后**这条参数真正生效**（此前 `pages` 恒空所以无效）。
-- **不是缺陷**：`references` 里的 `page_index` 是 0-based（`src/qa/processor.py:442` 做了 `-1`），
+- **不是缺陷**：`references` 里的 `page_index` 是 0-based（`src/qa/processor.py:449` 做了 `-1`），
   出现 `page_index: 0` 是正常的报告第 1 页，不要按「缺页」排查。
 
 ## 7. 最小使用示例
@@ -453,7 +453,7 @@ bm25_dbs/{company}.pkl 或 {company}_aug.pkl ──► _index_path(66) ──►
 
 ```python
 from pathlib import Path
-from src.retrieval import VectorRetriever
+from retrieval.hybrid import VectorRetriever
 
 r = VectorRetriever(
     vector_db_dir=Path("data/stock_data/databases/vector_dbs"),
@@ -474,7 +474,7 @@ pages = r.retrieve_by_company_name(
 
 ```python
 from pathlib import Path
-from src.retrieval import HybridRetriever
+from retrieval.hybrid import HybridRetriever
 
 retriever = HybridRetriever(
     vector_db_dir=Path("data/stock_data/databases/vector_dbs"),
@@ -503,12 +503,12 @@ results = retriever.retrieve_by_company_name(
 常规入口（走 `QuestionsProcessor`，它会按配置自动择 `HybridRetriever` 或 `VectorRetriever`）：
 
 ```bash
-python main.py process-questions --config pdr   # 对应 src/pipeline.py:618–625 的 RunConfig（parent_document_retrieval=True）
-python main.py process-questions --config max --doc2query   # use_bm25_db=True + use_doc2query=True（src/cli.py:127–128）
+python main.py process-questions --config pdr   # 对应 src/pipeline.py:665–672 的 RunConfig（parent_document_retrieval=True）
+python main.py process-questions --config max --doc2query   # use_bm25_db=True + use_doc2query=True（src/cli.py:119、122）
 ```
 
-> 注：`answer_single_question`（`src/pipeline.py:572`）**没有对应的 CLI 子命令**（`main.py` 只有 `download-models`、
+> 注：`answer_single_question`（`src/pipeline.py:638`）**没有对应的 CLI 子命令**（`main.py` 的批量子命令是
 > `parse-pdfs`、`serialize-tables`、`export-markdown`、`doc2query`、`process-reports`、`process-questions`、
-> `distill-dialogue`、`health-check`、`build-bm25`），只能以 Python 方式调用。
+> `build-bm25`，交互式入口 `chat` 走 `answer_conversation`、`agent` 走 `ask_agent`），只能以 Python 方式调用。
 
-对应调度代码：`src/pipeline.py:518–561` → `src/qa/processor.py:141–170` → `src/retrieval/hybrid.py:406–480`。
+对应调度代码：`src/pipeline.py:518–570` → `src/qa/processor.py:147–173` → `src/retrieval/hybrid.py:406–480`。

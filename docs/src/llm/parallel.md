@@ -2,7 +2,7 @@
 
 > 面向：需要理解「批量 LLM/Embedding 请求 → 限流并发 → jsonl 结果」这一段、并要排查吞吐上不去、卡死、重试失效、token 计量错误的开发者。
 > 覆盖：`src/llm/parallel.py`（共 398 行），即异步并发请求处理器（aiohttp + asyncio + tiktoken 令牌桶限流）。
-> 最后更新：2026-10-08
+> 最后更新：2026-11-30
 
 ## 0. 一句话定位
 
@@ -29,7 +29,7 @@ requests.jsonl（每行一个 OpenAI 请求 JSON，可含 "metadata"）
         ▼
 StatusTracker(226–236) 计数器 → 结束时 summary 日志（209–219）
         ▼
-src/llm/api.py:618–660 再读回 save.jsonl，解析 choices[0].message.content
+src/llm/api.py:618–653 再读回 save.jsonl，解析 choices[0].message.content
 ```
 
 ## 1. 模块职责
@@ -40,7 +40,7 @@ src/llm/api.py:618–660 再读回 save.jsonl，解析 choices[0].message.conten
 - **不是什么**：不提供 CLI（`argparse` 已导入但**无 `main`/`__main__` 块**，见 §6）；不从 `.env` 读密钥
   （docstring 声称「默认读取 OPENAI_API_KEY 环境变量」，实际由调用方 `src/llm/api.py:606` 传入，
   模块内既无 `load_dotenv()` 也无 `os.getenv`）；不解析响应业务语义（只判断有没有 `error` 键，
-  业务解析在 `src/llm/api.py:618–660`）；不做 prompt 构造（`src/llm/prompts.py`）、不做向量化入库（`src/indexing/ingestion.py`）。
+  业务解析在 `src/llm/api.py:618–653`）；不做 prompt 构造（`src/llm/prompts.py`）、不做向量化入库（`src/indexing/ingestion.py`）。
 
 对外符号清单：
 
@@ -265,7 +265,7 @@ async def process_api_requests_from_file(
 [3] save_filepath（jsonl 追加，行序 = 完成序，非请求序）
         │
         ▼
-    src/llm/api.py:618–660  读回、json.loads 每行、取 result[1]['choices'][0]...
+    src/llm/api.py:618–653  读回、json.loads 每行、取 result[1]['choices'][0]...
 ```
 
 ## 4. 依赖与配置
@@ -277,19 +277,19 @@ async def process_api_requests_from_file(
 | 标准库 | `argparse`(44)、`asyncio`(45)、`json`(46)、`logging`(47)、`os`(48)、`re`(49)、`time`(51)、`dataclasses`(52–55) | `argparse` 与 `os` **全文件未被使用**（见 §6） |
 | 项目内模块 | **无 import**（零 `src.*` 依赖，可独立拷贝） | 只被 `src/llm/api.py:7` 导入 |
 | 环境变量 | **无直接读取** | docstring（22 行）称默认读 `OPENAI_API_KEY`，实际由 `src/llm/api.py:606` `os.getenv("OPENAI_API_KEY")` 后传参 |
-| 文件路径 | `requests_filepath`(59,107)、`save_filepath`(60,177,210,256,299,308,328,331) | 由调用方给出，默认值见 `src/llm/api.py:536–537`（`./temp_async_llm_requests.jsonl` / `./temp_async_llm_results.jsonl`） |
+| 文件路径 | `requests_filepath`(59,107)、`save_filepath`(60,177,210,256,299,308,328,331) | 由调用方给出，默认值见 `src/llm/api.py:542–543`（`./temp_async_llm_requests.jsonl` / `./temp_async_llm_results.jsonl`） |
 | 常量 | `seconds_to_pause_after_rate_limit_error = 15`(71)、`seconds_to_sleep_each_loop = 0.001`(72–74) | 均为**函数内局部常量**，不可配置 |
 | 关键字符串契约 | `"/deployments"`(84)、`"error"`(267)、`"rate limit"`(273)、`"completions"`(343)、`"chat/"`(349)、`"embeddings"`(375) | 改成任何一处都会静默改变行为 |
-| 默认参数值（调用方） | `request_url="https://api.agicto.cn/v1/chat/completions"`、`max_requests_per_minute=3_500`、`max_tokens_per_minute=3_500_000`、`token_encoding_name="o200k_base"`、`max_attempts=5`、`logging_level=20` | 均在 `src/llm/api.py:545–551`，**本模块自身无默认值** |
+| 默认参数值（调用方） | `request_url="https://api.agicto.cn/v1/chat/completions"`、`max_requests_per_minute=3_500`、`max_tokens_per_minute=3_500_000`、`token_encoding_name="o200k_base"`、`max_attempts=5`、`logging_level=20` | 均在 `src/llm/api.py:546–551`，**本模块自身无默认值** |
 
 ## 5. 调用关系
 
 上游（谁调用它）：
 
-- `src/llm/api.py:7` `from src.api_request_parallel_processor import process_api_requests_from_file`
-- `src/llm/api.py:602–612` `AsyncOpenaiProcessor.process_structured_ouputs_requests` 内部 `await process_api_requests_from_file(...)`，
+- `src/llm/api.py:7` `from llm.parallel import process_api_requests_from_file`
+- `src/llm/api.py:602–614` `AsyncOpenaiProcessor.process_structured_ouputs_requests` 内部 `await process_api_requests_from_file(...)`，
   与 `src/llm/api.py:583–598` 的 `monitor_progress()` 一起 `asyncio.gather`（`src/llm/api.py:601`）
-- 该方法的调用者：`src/llm/api.py:600–616` `process_with_progress()` → `process_structured_ouputs_requests`（qwen 系列另有独立实现，见 `src/llm/api.py`）
+- 该方法的调用者：`src/llm/api.py:600–614` `process_with_progress()` → `process_structured_ouputs_requests`（qwen 系列另有独立实现，见 `src/llm/api.py`）
 - **无 CLI 入口**：`src/llm/parallel.py:44` 导入 `argparse` 但全文无 `argparse.ArgumentParser`、
   无 `if __name__ == "__main__"`（全文 `grep -n "__main__"` 无命中）
 - 内部自调用：`src/llm/parallel.py:81`→`api_endpoint_from_url`(317)；
@@ -363,7 +363,7 @@ async def process_api_requests_from_file(
 import asyncio, json, os
 from pathlib import Path
 from dotenv import load_dotenv
-from src.api_request_parallel_processor import process_api_requests_from_file
+from llm.parallel import process_api_requests_from_file
 
 load_dotenv()
 req_path, save_path = Path("requests.jsonl"), Path("results.jsonl")
@@ -397,6 +397,6 @@ for line in save_path.read_text(encoding="utf-8").splitlines():
     print(meta["original_index"], resp["choices"][0]["message"]["content"])
 ```
 
-生产路径（推荐，自带进度回调与结果解析）：`src/llm/api.py:535–616`
+生产路径（推荐，自带进度回调与结果解析）：`src/llm/api.py:534–671`
 `AsyncOpenaiProcessor.process_structured_ouputs_requests(...)`，它会在
 `src/llm/api.py:571–572` 先 `_get_unique_filepath` 避免覆盖旧结果，再 `gather` 本模块与进度监视器。

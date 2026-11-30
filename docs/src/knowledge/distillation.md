@@ -1,7 +1,7 @@
 # distillation.py 分析报告
 
 > 面向：要理解「历史问答 → 可复用知识 → 回灌问答上下文」这条旁路，或要排查抽取/合并质量、BM25 注入未生效的开发者。
-> 覆盖：`src/knowledge/distillation.py`（共 296 行）及其上下游依赖（`main.py` 的 `distill-dialogue` 命令、`src/qa/processor.py` 的注入点、`src/tokenization.tokenize_for_bm25`）。
+> 覆盖：`src/knowledge/distillation.py`（共 296 行）及其上下游依赖（`main.py` 的 `distill-dialogue` 命令、`src/qa/processor.py` 的注入点、`src/indexing/tokenization.py` 的 `tokenize_for_bm25`）。
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -26,7 +26,7 @@ turns [{question, answer, references, source}]      source = "answers_xxx.json#�
 ③ DialogueKnowledgeStore (219)  ── tokenize_for_bm25 + BM25Okapi 建索引
         ├─ search (248)        取 top_k 且 score > 0
         └─ build_context (260) → "以下是从历史问答中沉淀的知识…"
-                                 拼在 rag_context 前面（src/qa/processor.py:177–181）
+                                 拼在 rag_context 前面（src/qa/processor.py:184–188）
 ```
 
 ## 1. 模块职责
@@ -54,7 +54,7 @@ turns [{question, answer, references, source}]      source = "answers_xxx.json#�
 
 1. **对话载体不同**：参考实现消费一段 `{"role","content"}` 对话列表；本项目的历史对话都沉在 `answers_*.json` 里（每项 `question_text` / `value` / `references`），一次问答就是一轮。`_load_answers`（68–99 行）直接按文件读，并兼容 `{"answers": [...], "details": ...}` 与裸 list 两种落盘格式，`source` 记成 `<文件名>#<序号>` 以便溯源。
 2. **保留「需求 / 问题」过滤**：参考实现是在 `merge_similar_knowledge` 内部剔除这两类；本项目把口径提成模块常量 `SKIP_KNOWLEDGE_TYPES`（32 行），在入库前统一过滤（178–179 行）——它们描述「用户想做什么」，不是可复用的事实。
-3. **补上回灌环节**：参考实现止步于「合并后的知识列表」，没有写回检索；本项目新增 `DialogueKnowledgeStore`（219 行，`rank_bm25` 索引 + `build_context`），并用 `--dialogue-knowledge`（`src/cli.py:120`）把命中的知识块拼在 `rag_context` 前面（`src/qa/processor.py:177–181`），形成「问答 → 沉淀 → 检索 → 再问答」的闭环。
+3. **补上回灌环节**：参考实现止步于「合并后的知识列表」，没有写回检索；本项目新增 `DialogueKnowledgeStore`（219 行，`rank_bm25` 索引 + `build_context`），并用 `--dialogue-knowledge`（`src/cli.py:123`）把命中的知识块拼在 `rag_context` 前面（`src/qa/processor.py:184–188`），形成「问答 → 沉淀 → 检索 → 再问答」的闭环。
 
 ## 2. 关键类与函数详解
 
@@ -99,7 +99,7 @@ def extract_knowledge_from_turn(turn: Dict, model: Optional[str] = None) -> Opti
   - 注意 `page_index` 是 0-based，这里 `+1` 转成人类页号；`page_index` 为 `None` 时按 0 处理。
   - `pdf_sha1` 缺失时取 `'-'`，但空串 `""` 会原样进入 prompt（`or` 不生效，因为 `""` 是 falsy 但 `.get` 的默认值只在键不存在时用），实测就是「` 第1页`」。
 - user 消息三段固定（111–115）：`### 用户问题` / `### 系统回答` / `### 引用来源`。
-- 模型回落顺序：`model or DEFAULT_KNOWLEDGE_MODEL`（117）——**不经过** `src.llm_utils.chat` 的 `DASHSCOPE_CHAT_MODEL` 回落，因为这里永远传了非空字符串。
+- 模型回落顺序：`model or DEFAULT_KNOWLEDGE_MODEL`（117）——**不经过** `src/llm/client.py` 的 `chat` 的 `DASHSCOPE_CHAT_MODEL` 回落，因为这里永远传了非空字符串。
 - 返回值直接是 `chat_json(...)` 的结果：`dict` 或 `None`（LLM 有返回但 JSON 解析失败时）。API 报错则由 `chat` 抛 `RuntimeError`，本函数不捕获。
 
 ### 2.5 `_merge_by_type(items, model, max_items_per_call=25)`（第 121–145 行）
@@ -160,7 +160,7 @@ def distill_answers(
 
 #### 构造 `DialogueKnowledgeStore(knowledge_path, company=None)`（222–227）
 
-- 构造即 `_load()`（227），**I/O 与建索引都在构造期完成**；`QuestionsProcessor` 一初始化就会触发（`src/qa/processor.py:43–45`）。
+- 构造即 `_load()`（227），**I/O 与建索引都在构造期完成**；`QuestionsProcessor` 一初始化就会触发（`src/qa/processor.py:43–46`）。
 - `company` 只被保存（224），`_load` 与 `search` **都没有使用它**——传了也不会按公司过滤，是未生效参数。
 
 #### `_load()`（229–242）
@@ -187,7 +187,7 @@ ranked = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
 
 #### `build_context(query, top_k=3, max_chars=1200)`（260–272）
 
-- 无命中返回 `""`（262–263），调用方据此跳过注入（`src/qa/processor.py:179–181`）。
+- 无命中返回 `""`（262–263），调用方据此跳过注入（`src/qa/processor.py:186–188`）。
 - 首行是固定免责声明：「以下是从历史问答中沉淀的知识（供参考，仍以检索到的财报原文为准）：」（264）。
 - 每条渲染成 `- [keywords 用 / 连接，或 category] content`（267）——关键词是**展示用**，不是检索用。
 - 预算判断 `if used + len(line) > max_chars: break`（268–269）：超预算就**整体停止**（不是跳过该条继续），`used` 只累加正文行、不含首行标题，所以最终字符串会略超 `max_chars`；`len()` 按字符计，不按 token 计。
@@ -197,7 +197,7 @@ ranked = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
 - 读 JSON（278–279）；`output_path` 缺省时用 `knowledge_path.with_suffix(".md")`（280），即与 JSON 同目录同名。
 - 头部三行来自 `metainfo`：生成时间、来源文件列表、`轮次 / 原始条目 / 合并后` 三个计数（283–285），全部带 `-` 兜底。
 - 每条知识渲染为 `## {knowledge_type} · {category}`、正文、`置信度 / 频次`、`关键词`（287–294），字段缺失也只会显示 `None`/空，不抛异常。
-- `write_text(..., encoding="utf-8")`（295），返回 `output_path`；CLI 拿到后直接 `click.echo`（`src/cli.py:154–157`）。
+- `write_text(..., encoding="utf-8")`（295），返回 `output_path`；CLI 拿到后直接 `click.echo`（`src/cli.py:158–160`）。
 
 ## 3. 数据流
 
@@ -249,14 +249,14 @@ data/stock_data/answers_*.json
 | 标准库 | `typing.{Dict, Iterable, List, Optional}`(23) | 类型标注 |
 | 标准库 | `glob`(17) | **未使用**——`distill_answers:159` 用的是 `Path.glob`，不是 `glob` 模块 |
 | 第三方库 | `rank_bm25.BM25Okapi`(25) | 索引（241）、打分（251） |
-| 项目内模块 | `src.llm_utils.chat_json`(27) | 定义在 `src/llm/client.py:106–114`，返回 `Optional[dict]` |
-| 项目内模块 | `src.tokenization.tokenize_for_bm25`(28) | 定义在 `src/indexing/tokenization.py:12–36`，CJK 重叠二元组分词；索引与查询必须同函数 |
+| 项目内模块 | `llm.client.chat_json`(27) | 定义在 `src/llm/client.py:137–145`，返回 `Optional[dict]` |
+| 项目内模块 | `indexing.tokenization.tokenize_for_bm25`(28) | 定义在 `src/indexing/tokenization.py:12–36`，CJK 重叠二元组分词；索引与查询必须同函数 |
 | 环境变量 | `DASHSCOPE_KNOWLEDGE_MODEL`（可选） | 模块导入时读一次（30），默认 `qwen-plus` |
-| 环境变量 | `DASHSCOPE_API_KEY`（间接，必须） | 缺失时 `src/llm_utils.chat` 抛 `RuntimeError` |
+| 环境变量 | `DASHSCOPE_API_KEY`（间接，必须） | 缺失时 `src/llm/client.py` 的 `chat` 抛 `RuntimeError` |
 | 常量 | `MAX_ANSWER_CHARS=1500`(31)、`SKIP_KNOWLEDGE_TYPES`(32)、`max_items_per_call=25`(121) | 前两个模块级，后者是函数默认参数 |
 | 输入路径 | `answers_dir` + `pattern="answers_*.json"`(154) | CLI 默认 `data/stock_data`（`src/cli.py:146–149`），非递归 |
 | 输出路径 | `Pipeline.paths.dialogue_knowledge_path` = `databases/knowledge/dialogue_knowledge.json`（`src/pipeline.py:55`） | Markdown 由 `with_suffix(".md")` 生成在同目录（280） |
-| 消费方 | `src/qa/processor.py:7` 导入、`:43–45` 构造、`:177–181` 注入 | 开关是 `RunConfig.use_dialogue_knowledge`（`src/pipeline.py:66`） |
+| 消费方 | `src/qa/processor.py:7` 导入、`:43–46` 构造、`:184–188` 注入 | 开关是 `RunConfig.use_dialogue_knowledge`（`src/pipeline.py:66`） |
 
 ## 5. 调用关系
 
@@ -264,40 +264,40 @@ data/stock_data/answers_*.json
 
 离线侧——只有 `main.py` 的 `distill-dialogue` 命令：
 
-- `src/cli.py:138` `@cli.command('distill-dialogue')`，选项 `--max-turns` / `--model` / `--answers-dir`（139–141），函数体 `src/cli.py:142–157`。
-- `src/cli.py:144` 函数内延迟导入：`from src import dialogue_distillation as dd`。
-- `src/cli.py:148–153` `dd.distill_answers(answers_dir=... , output_path=pipeline.paths.dialogue_knowledge_path, model=model, max_turns=max_turns)`——**没有传 `force`**。
-- `src/cli.py:154` `dd.write_knowledge_markdown(pipeline.paths.dialogue_knowledge_path)`（`output_path` 省略 → 同目录 `.md`）。
-- `src/cli.py:155–157` 打印合并条数、JSON 路径、Markdown 路径。
+- `src/cli.py:141` `@cli.command('distill-dialogue')`，选项 `--max-turns` / `--model` / `--answers-dir`（142–144），函数体 `src/cli.py:145–160`。
+- `src/cli.py:147` 函数内延迟导入：`from knowledge import distillation as dd`。
+- `src/cli.py:151–155` `dd.distill_answers(answers_dir=... , output_path=pipeline.paths.dialogue_knowledge_path, model=model, max_turns=max_turns)`——**没有传 `force`**。
+- `src/cli.py:157` `dd.write_knowledge_markdown(pipeline.paths.dialogue_knowledge_path)`（`output_path` 省略 → 同目录 `.md`）。
+- `src/cli.py:158–160` 打印合并条数、JSON 路径、Markdown 路径。
 
 在线侧——`QuestionsProcessor` 构造与问答：
 
-- `src/qa/processor.py:7` `from src.dialogue_distillation import DialogueKnowledgeStore`。
-- `src/qa/processor.py:43–45` `DialogueKnowledgeStore(dialogue_knowledge_path) if use_dialogue_knowledge and dialogue_knowledge_path else None`——构造即读盘建索引。
-- `src/qa/processor.py:177–181` 在 `rag_context` 构造完成后注入：`knowledge_block = self.dialogue_knowledge_store.build_context(question)`，非空才 `rag_context = f"{knowledge_block}\n\n{rag_context}"`，并打印注入字符数。
-- 开关链路：`src/cli.py:120` `--dialogue-knowledge` → `src/cli.py:130` `replace(run_config, use_dialogue_knowledge=True)` → `src/pipeline.py:66` 字段 → `src/pipeline.py:559–560` / `596–597` 传给 `QuestionsProcessor(use_dialogue_knowledge=..., dialogue_knowledge_path=...)`。
+- `src/qa/processor.py:7` `from knowledge.distillation import DialogueKnowledgeStore`。
+- `src/qa/processor.py:43–46` `DialogueKnowledgeStore(dialogue_knowledge_path) if use_dialogue_knowledge and dialogue_knowledge_path else None`——构造即读盘建索引。
+- `src/qa/processor.py:184–188` 在 `rag_context` 构造完成后注入：`knowledge_block = self.dialogue_knowledge_store.build_context(question)`，非空才 `rag_context = f"{knowledge_block}\n\n{rag_context}"`，并打印注入字符数。
+- 开关链路：`src/cli.py:123` `--dialogue-knowledge` → `src/cli.py:133` `replace(run_config, use_dialogue_knowledge=True)` → `src/pipeline.py:66` 字段 → `src/pipeline.py:559–560` / `591–592` 传给 `QuestionsProcessor(use_dialogue_knowledge=..., dialogue_knowledge_path=...)`。
 - 路径来源：`src/pipeline.py:55` `self.dialogue_knowledge_path = self.knowledge_path / "dialogue_knowledge.json"`，`knowledge_path` 在 `src/pipeline.py:54`。
 
 下游（它调用谁）：
 
-- `src.llm_utils.chat_json`：`src/knowledge/distillation.py:108–118`（抽取）、`:134–143`（合并）→ `src/llm/client.py:113` `chat(...)`、`:114` `extract_json_object(...)`。
-- `src.tokenization.tokenize_for_bm25`：`:240`（建索引语料）、`:251`（查询）。
+- `llm.client.chat_json`：`src/knowledge/distillation.py:108–117`（抽取）、`:134–143`（合并）→ `src/llm/client.py:144` `chat(...)`、`:145` `extract_json_object(...)`。
+- `indexing.tokenization.tokenize_for_bm25`：`:240`（建索引语料）、`:251`（查询）。
 - `rank_bm25.BM25Okapi`：`:241` 构造、`:251` `get_scores(...)`。
 - `json.load`（`:73`、`:234`、`:278`）、`json.dump`（`:213–214`）、`Path.mkdir`（`:212`）、`Path.with_suffix`（`:280`）、`Path.write_text`（`:295`）、`print`（`:75`、`:169`、`:175`、`:188`、`:215`、`:231`、`:242`）。
 - 模块内部：`distill_answers`(148) → `_load_answers`(163) → `extract_knowledge_from_turn`(173) → `Counter`(194) → `_merge_by_type`(195) → `_normalize_content`(194、197)；`build_context`(260) → `search`(261) → `tokenize_for_bm25` + `get_scores`(251)。
 
 ## 6. 注意事项 / 坑
 
-- **`force` 是个空参数**：`distill_answers` 签名里有 `force: bool = False`（153），函数体内从未读取；CLI 也没有暴露 `--force`（`src/cli.py:139–141`）。所以重跑永远整体重新抽取、直接覆盖 `dialogue_knowledge.json`（213–214），既不能跳过已处理轮次，也没有备份。
+- **`force` 是个空参数**：`distill_answers` 签名里有 `force: bool = False`（153），函数体内从未读取；CLI 也没有暴露 `--force`（`src/cli.py:142–144`）。所以重跑永远整体重新抽取、直接覆盖 `dialogue_knowledge.json`（213–214），既不能跳过已处理轮次，也没有备份。
 - **`metainfo.company_name` 硬编码**：`:203` 写死 `"中芯国际"`。换数据集（其它公司/多公司）时 JSON 与 Markdown 的元信息都会错，而且 `DialogueKnowledgeStore.company`（224）也没被 `_load` / `search` 使用，无法补救。
 - **溯源信息在合并后丢失**：`_merge_by_type:144` 用 LLM 返回的 `merged_knowledge` 替换原 batch，而 LLM 输出结构（`_MERGE_SYSTEM:60–61`）不含 `sources`；只有「单条组直通」（130）才保留。实测落盘的 14 条**全部** `sources: []`，Markdown（287–294）也不渲染 sources，知识条目无法回指 `answers_*.json#N`。要修应在 `_merge_by_type` 里把 batch 的 sources 并集回填给合并结果。
 - **`frequency` 口径不一致**：`_MERGE_SYSTEM:55` 要求「`frequency` 累加」，代码 `:198` 却是 `max(LLM 返回值, Counter 计数)`。实测 12 条 `frequency=1`、2 条 `frequency=3`，既不是累加也不是纯计数，跨条不可比。
 - **BM25 索引不含 `keywords`**：语料只由 `content` 构建（240），查询也只与 `content` 匹配（251）——`keywords` 纯属展示（267）。抽取时精心给的 2~5 个关键词对召回零贡献，同义改写（「晶圆代工」vs「代工」）无法靠关键词兜住。
-- **`score <= 0` 会吞掉整条命中**：`:255` 过滤非正分。`BM25Okapi` 的 IDF 在词出现在超过一半文档时为负，本库只有 14 条、「中芯国际」几乎条条都有，于是「中芯国际」这类短查询很可能所有分数 ≤ 0 → `search` 返回空 → `build_context` 返回 `""` → 注入被静默跳过（`src/qa/processor.py:179–181` 只在非空时注入，且不打日志）。
+- **`score <= 0` 会吞掉整条命中**：`:255` 过滤非正分。`BM25Okapi` 的 IDF 在词出现在超过一半文档时为负，本库只有 14 条、「中芯国际」几乎条条都有，于是「中芯国际」这类短查询很可能所有分数 ≤ 0 → `search` 返回空 → `build_context` 返回 `""` → 注入被静默跳过（`src/qa/processor.py:186–188` 只在非空时注入，且不打日志）。
 - **`build_context` 用 `break` 不是 `continue`**：`:268–269` 一旦某条超预算就停止后续所有条目，而不是跳过这一条；首行免责声明（264）不计入 `used`，所以实际输出略超 `max_chars`。预算按**字符**算，不是 token，中文 1 字≈1 token 时约等于 1200 token 的额外上下文。
 - **N/A 判断会误杀**：`:91` `answer.upper().startswith("N/A")`——正常回答若以「N/A 表示不适用，本次……」开头会被整轮丢弃。更稳的做法是 `answer.strip().upper() in {"N/A","NA"}` 或长度阈值。
 - **引用来源实际为空**：本项目 `answers_*.json` 的 `references` 形如 `{"pdf_sha1": "", "page_index": 0}`；`:106` 的 `ref.get('pdf_sha1', '-')` 对**空串**不生效（键存在），prompt 里只会出现「` 第1页`」，LLM 抽取时没有真实来源锚点，`confidence` 也就失去依据。
-- **抽取是逐轮串行的**：`:172–177` 一轮一次 `chat_json`，没有并发、没有重试包装（重试在 `src/llm_utils.chat` 内部）。5 轮 ≈ 5 次抽取 + 2 次合并 = 7 次调用；全量 19 个文件会线性变慢，中途任一次 API 异常（`RuntimeError`）直接中断，已抽的 `raw_items` 全部丢弃（无中间落盘）。
+- **抽取是逐轮串行的**：`:172–177` 一轮一次 `chat_json`，没有并发、没有重试包装（重试在 `src/llm/client.py` 的 `chat` 内部）。5 轮 ≈ 5 次抽取 + 2 次合并 = 7 次调用；全量 19 个文件会线性变慢，中途任一次 API 异常（`RuntimeError`）直接中断，已抽的 `raw_items` 全部丢弃（无中间落盘）。
 - **`max_turns` 是全局截断**：`:164–165` 在 `_load_answers` 汇总后 `turns[:max_turns]`，而 `turns` 按 `sorted(paths)` 的文件顺序拼接，所以只覆盖排序靠前的文件，不是「每个文件各 N 轮」。
 - **`_debug` 过滤靠文件名子串**：`:159` `if "_debug" not in p.name`。命名一旦变化（如 `answers_x_debug2.json` 仍会被排除，但 `answers_debug_x.json` 也会），或把 debug 文件改成别的名字，就会被当正式输入读取（debug 文件含 `reasoning_process`，体积与字段都不同）。
 - **现存产物与代码口径不符（数据问题，非代码 bug）**：`data/stock_data/databases/knowledge/dialogue_knowledge.json` 的 `metainfo` 是 `turns=5`、`raw_items=16`、`merged_items=14`，但 `source_files` 列了 19 个文件；按 `:205` 的逻辑它应由 `turns` 推导，5 轮不可能来自 19 个文件。说明该产物可能由更早一版代码（或手工补写元信息）生成，引用这些数字时要留意。
@@ -329,7 +329,7 @@ data/stock_data/databases/knowledge/dialogue_knowledge.md     # 人读
 
 ```python
 from pathlib import Path
-from src.dialogue_distillation import distill_answers, write_knowledge_markdown
+from knowledge.distillation import distill_answers, write_knowledge_markdown
 
 out = Path("data/stock_data/databases/knowledge/dialogue_knowledge.json")
 result = distill_answers(
@@ -347,7 +347,7 @@ print(md)
 
 ```python
 from pathlib import Path
-from src.dialogue_distillation import DialogueKnowledgeStore
+from knowledge.distillation import DialogueKnowledgeStore
 
 store = DialogueKnowledgeStore(Path("data/stock_data/databases/knowledge/dialogue_knowledge.json"))
 print(store.is_empty)                                    # False 表示索引可用

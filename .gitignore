@@ -195,3 +195,7 @@ data/stock_data/evaluation/
 
 # 从历史会话提炼的 skill 草稿（本地生成）
 data/stock_data/skills/
+
+# 问答产出（示例保留一份：answers_qwen_plus_06.json）
+data/stock_data/answers_*.json
+!data/stock_data/answers_qwen_plus_06.json

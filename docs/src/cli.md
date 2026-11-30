@@ -6,7 +6,7 @@
 
 ## 0. 一句话定位
 
-Click 命令层：把 **12 个根命令 + 4 个命令组（10 个子命令）** 翻译成 `Pipeline` / `ChunkVersionManager` / `MemoryManager` / `skill` 的方法调用，
+Click 命令层：把 **16 个顶层入口（12 个根命令 + 4 个命令组，组下共 10 个子命令）** 翻译成 `Pipeline` / `ChunkVersionManager` / `MemoryManager` / `skill` 的方法调用，
 **自身不含业务逻辑**，只负责参数解析、`RunConfig` 覆写、结果打印。
 
 ```
@@ -160,7 +160,7 @@ if doc2query:                                                    # process-repor
 572–574 有记忆统计时再打 `[记忆] {...}`。
 
 > `on_step` 有两条触发路径：反应式节点把 `_on_step` 传给 `FinancialAgent.run`（`src/agent/graph.py:139`）；深思熟虑路径在每个子任务完成后
-> 额外回调一次，`tool` 形如 `"子任务 1/3"`（`src/agent/graph.py:183–193`，步骤号为 `len(steps)+1`）。所以 `--mode deliberative` 下会先看到
+> 额外回调一次，`tool` 形如 `"子任务 1/3"`（`src/agent/graph.py:183–192`，步骤号为 `len(steps)+1`）。所以 `--mode deliberative` 下会先看到
 > 若干条「子任务」步骤，步骤号与最终 `steps` 数组下标不一定对齐。
 
 ## 3. 数据流
@@ -208,7 +208,7 @@ agent：ask_agent(question, session_id, model, max_steps, memory, mode, on_step)
 6. `memory show` 的两个截断：窗口内（394）与 `--full` 的归档（398）都是 `text[:200]`；`--full` 只打 `archive[:covered]`——
    **已折叠**的早期原文才在范围内，`covered` 之后、窗口之前的「未折叠早期消息」没有任何命令能整段列出，只能 `memory msg` 逐条取。
 7. **`show()` 只打结果前 300 字**（550）：实时输出用于看路径，完整结果仍在 `steps[*].result`（单条最多 6000 字符）；
-   `--mode deliberative` 下每个子任务各回调一次（`src/agent/graph.py:183–193`），步骤会以「子任务 i/N」出现，别拿它和 `steps` 下标对齐。
+   `--mode deliberative` 下每个子任务各回调一次（`src/agent/graph.py:183–192`），步骤会以「子任务 i/N」出现，别拿它和 `steps` 下标对齐。
 8. `chat --max-turns 8` 是**消息条数**不是轮数（一问一答占 2 条），`--max-tokens 1500` 是窗口预算；两者都直接进 `ShortTermMemory`。
 9. `memory` / `chat` / `agent` 的 `--memory-backend auto` 都会先探活 ES（`src/memory/manager.py:51`），
    ES 不通时打印降级提示；脚本化场景建议显式 `--memory-backend sqlite`，避免多余的两秒探活与提示。

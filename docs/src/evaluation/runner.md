@@ -99,7 +99,7 @@ return retriever.retrieve_by_company_name(
 
 - 目录缺省 `DEFAULT_REPORT_DIR`，`mkdir(parents=True, exist_ok=True)`（`:140–141`）；时间戳 `%Y%m%d_%H%M%S`（`:142`），两文件同名不同后缀（`:143–144`），JSON 先写（`:145`）、Markdown 后写（`:195`）。
 - Markdown 结构（`:147–194`）：① 标题 + 生成时间 / 样本数 / gold 粒度 / Top-N（`:147–152`）；② **指标汇总表**，列固定 `Hit@1|Hit@3|Hit@5|Hit@10|MRR|NDCG@10|失败|用时(s)`（`:156–158`），逐配置 `m.get(key, 0)` 兜底（`:161–166`）；③ **相对基线差值表**，基线 = `list(report["configs"])[0]`（`:169–172`），只保留 `hit_rate@1` / `hit_rate@5` / `mrr` / `ndcg@10` 四行（`:179`），`relative is None` 渲染成 `—`（`:181`），且只有 ≥2 配置才输出（`:170`）；④ **口径说明**三条（`:187–194`）。
-- 返回 `{"json": ..., "markdown": ...}`（`:196`），CLI 用它 echo 路径（`src/cli.py:388–389`）。
+- 返回 `{"json": ..., "markdown": ...}`（`:196`），CLI 用它 echo 路径（`src/cli.py:521–522`）。
 
 ## 3. 数据流（真实一轮）
 
@@ -131,11 +131,11 @@ return retriever.retrieve_by_company_name(
 
 | 调用方 | 位置 | 说明 |
 |---|---|---|
-| CLI `eval run` | `src/cli.py:369` | 延迟 import `EvalRunner, load_eval_set, push_eval_report` |
-| CLI `eval run` | `src/cli.py:381` | 默认配置 `["bm25","hybrid","hybrid_doc2query"]` |
-| CLI `eval run` | `src/cli.py:382–383` | `--with-rerank` 追加 `hybrid_rerank` / `hybrid_doc2query_rerank` |
-| CLI `eval run` | `src/cli.py:385–387` | `EvalRunner(top_n=top_k)` → `run()` → `write_report()` |
-| CLI `eval run` | `src/cli.py:391` | `--langsmith` 时 `push_eval_report(report)` |
+| CLI `eval run` | `src/cli.py:502` | 延迟 import `EvalRunner, load_eval_set, push_eval_report` |
+| CLI `eval run` | `src/cli.py:514` | 默认配置 `["bm25","hybrid","hybrid_doc2query"]` |
+| CLI `eval run` | `src/cli.py:515–516` | `--with-rerank` 追加 `hybrid_rerank` / `hybrid_doc2query_rerank` |
+| CLI `eval run` | `src/cli.py:518–520` | `EvalRunner(top_n=top_k)` → `run()` → `write_report()` |
+| CLI `eval run` | `src/cli.py:523` | `--langsmith` 时 `push_eval_report(report)` |
 | 包导出 | `src/evaluation/__init__.py:12` | 导出 `CONFIGS` / `EvalRunner` |
 
 内部：`_retrieve` → `_retriever`（缓存）→ `src/retrieval/hybrid.py:80`（BM25）或 `:406`（Hybrid）；`run` → `src/evaluation/metrics.py:62`（`aggregate`，调用点在 `src/evaluation/runner.py:127`）；`write_report` → `src/evaluation/metrics.py:88`（`compare_metrics`，调用点在 `src/evaluation/runner.py:175`）。
@@ -149,7 +149,7 @@ return retriever.retrieve_by_company_name(
 5. **`_cache` 让配置在进程内共享检索器**，同配置重复跑不重建；但**同一次进程内改了索引文件不会被感知**，要么重启进程，要么新建 `EvalRunner`（`_cache` 不随 `run()` 清空）。
 6. **`return_parent_pages=False` 与 `max(top_n, 28)` 都别随手改**：前者影响 page 级指标定义（父页模式按页去重），后者影响返回条数与重排成本；`top_n` 超过 28 时池子跟着涨，耗时不是线性的。
 7. **CLI 默认不跑全部 6 个配置**：默认 3 个（`:381`），`--with-rerank` 只补 2 个重排配置，`bm25_doc2query` 仍需显式 `--config`。
-8. **时间戳到秒、`write_report` 是静态方法**：同一秒内跑两次 `write_report` 会覆盖同名文件（`:142–144`）；CLI 用实例调用（`runner.write_report(report)`，`cli.py:387`），docstring 示例用类调用（`__init__.py:7`），两者等价。
+8. **时间戳到秒、`write_report` 是静态方法**：同一秒内跑两次 `write_report` 会覆盖同名文件（`:142–144`）；CLI 用实例调用（`runner.write_report(report)`，`cli.py:520`），docstring 示例用类调用（`__init__.py:7`），两者等价。
 
 ## 7. 最小使用示例
 

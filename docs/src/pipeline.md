@@ -1,7 +1,7 @@
 # pipeline.py 分析报告
 
 > 面向：需要理解「PDF 年报 → 解析 → markdown → 分块/建库 → 问答」全流程编排、增量状态机制与配置预设的开发者。
-> 覆盖：`src/pipeline.py`（共 667 行），即流水线的**门面/编排层**（`Pipeline` + 路径与运行配置 + 对话知识/健康报告路径）。
+> 覆盖：`src/pipeline.py`（共 714 行），即流水线的**门面/编排层**（`Pipeline` + 路径与运行配置 + 对话知识/健康报告路径）。
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -17,52 +17,52 @@ data/stock_data/{subset.json, subset.csv, questions.json, pdf_reports/*.pdf}
         ▼
 Pipeline.__init__ (80) ─► _initialize_paths (86) ─► PipelineConfig (24–56)
         │                    suffix = "_ser_tab" if serialized else ""   (28)
-        │                    _convert_json_to_csv_if_needed (90)  subset.json → subset.csv
+        │                    _convert_json_to_csv_if_needed (97)  subset.json → subset.csv
         ▼
-① parse-pdfs    Pipeline.parse_pdf_reports (283)  ← 按 run_config.pdf_parser 分发
-      ├─ "mineru"（默认，70）──► parse_pdf_reports_mineru(force) (320)   … 294–296 直接 return
-      │      ├─ _compute_input_signature (216)    sha256(subset.csv + 全部 *.pdf)
-      │      ├─ pending = force / input_changed / 缺 markdown 的 PDF (338–341)  ← 断点续跑
-      │      ├─ pdf_mineru.check_credentials() (347)  只读预检，不消耗解析配额
-      │      ├─ 逐个 pdf_mineru.parse_pdf (354) ─► shutil.move (356)
+① parse-pdfs    Pipeline.parse_pdf_reports (295)  ← 按 run_config.pdf_parser 分发
+      ├─ "mineru"（默认，77）──► parse_pdf_reports_mineru(force) (332)   … 306–308 直接 return
+      │      ├─ _compute_input_signature (228)    sha256(subset.csv + 全部 *.pdf)
+      │      ├─ pending = force / input_changed / 缺 markdown 的 PDF (350–353)  ← 断点续跑
+      │      ├─ pdf_mineru.check_credentials() (359)  只读预检，不消耗解析配额
+      │      ├─ 逐个 pdf_mineru.parse_pdf (366) ─► shutil.move (368)
       │      │      └─► debug_data/03_reports_markdown{suffix}/{pdf_stem}.md
-      │      └─ _update_state (359): parsed=True, markdown=True, 下游三项=False
+      │      └─ _update_state (371): parsed=True, markdown=True, 下游三项=False
       └─ "docling"（回退）
-             ├─ _stage_is_fresh(sig, "parsed", parsed_reports_path) (299) ──命中则 return
-             ├─ 并行分支 parse_pdf_reports_parallel (116) → PDFParser.parse_and_export_parallel
-             │  顺序分支 (306–315)                        → PDFParser.parse_and_export
+             ├─ _stage_is_fresh(sig, "parsed", parsed_reports_path) (311) ──命中则 return
+             ├─ 并行分支 parse_pdf_reports_parallel (123) → PDFParser.parse_and_export_parallel
+             │  顺序分支 (318–327)                        → PDFParser.parse_and_export
              │      └─► debug_data/01_parsed_reports/*.json  (无 suffix，两套配置共用)
-             └─ _update_state(sig, {parsed:True, markdown/chunked/vectorized/bm25:False}) (318)
+             └─ _update_state(sig, {parsed:True, markdown/chunked/vectorized/bm25:False}) (330)
         ▼
-② process-reports  Pipeline.process_parsed_reports (382)
-      ├─ products_ok = 5 个 _has_files (397–401) 全真则跳过 (403–410)   force=True 强制重建
-      │       签名变化只打印提示 (405–407)，不再自动重建
-      ├─ 步骤0 export_parsed_reports_to_markdown (362)
-      │        mineru: 打印「跳过 Docling 规整步骤」并 return (369–371)
+② process-reports  Pipeline.process_parsed_reports (394)
+      ├─ products_ok = 5 个 _has_files (408–414) 全真则跳过 (415–422)   force=True 强制重建
+      │       签名变化只打印提示 (417–419)，不再自动重建
+      ├─ 步骤0 export_parsed_reports_to_markdown (374)
+      │        mineru: 打印「跳过 Docling 规整步骤」并 return (381–383)
       │        docling: PageTextPreparation.export_to_markdown → 03_reports_markdown{suffix}/*.md
-      ├─ 步骤1 chunk_reports (167)  → TextSplitter.split_markdown_reports → databases{suffix}/chunked_reports/
-      ├─ 步骤2 create_vector_dbs (182) → VectorDBIngestor.process_reports
+      ├─ 步骤1 chunk_reports (174)  → TextSplitter.split_markdown_reports → databases{suffix}/chunked_reports/
+      ├─ 步骤2 create_vector_dbs (189) → VectorDBIngestor.process_reports
       │        → databases{suffix}/vector_dbs/ + databases{suffix}/company_documents/
-      ├─ 步骤3 create_bm25_db (192)  → BM25Ingestor.process_reports → databases{suffix}/bm25_dbs/  (仅 use_bm25_db)
-      └─ _update_state(sig, {markdown/chunked/vectorized[/bm25]:True}) (429)
+      ├─ 步骤3 create_bm25_db (199)  → BM25Ingestor.process_reports → databases{suffix}/bm25_dbs/  (仅 use_bm25_db)
+      └─ _update_state(sig, {markdown/chunked/vectorized[/bm25]:True}) (441)
         ▼
-③ process-questions  Pipeline.process_questions (506)
+③ process-questions  Pipeline.process_questions (518)
       ├─ force=True ─► _build_databases() 全量重建 (520–522)
-      ├─ check_databases() (512) ─ 全在 ─► 打印「数据库检测通过…」并跳过 (522–523)
-      │        └─ 陈旧 BM25（_bm25_is_stale，525）→ create_bm25_db() 自愈 (525–527)
-      ├─ 缺产物 ─► 缺 markdown 则报错 (515–518)；否则 _build_databases(only=missing) (520)
+      ├─ check_databases() (524) ─ 全在 ─► 打印「数据库检测通过…」并跳过 (533–535)
+      │        └─ 陈旧 BM25（_bm25_is_stale，537）→ create_bm25_db() 自愈 (537–539)
+      ├─ 缺产物 ─► 缺 markdown 则报错 (526–530)；否则 _build_databases(only=missing) (532)
       ├─ QuestionsProcessor(...) (542–561)
-      ├─ _get_next_available_filename(answers{config_suffix}.json) (548 → 432)
+      ├─ _get_next_available_filename(answers{config_suffix}.json) (563 → 444)
       └─ process_all_questions(...) → data/stock_data/answers{config_suffix}[_NN].json
 
 旁路（路径 B / 单文件 MinerU 导出，不经状态机）：
-  src/cli.py:54 export-markdown → Pipeline.export_reports_to_markdown (139)
-      → pdf_mineru.parse_pdf(pdf_path) (156) → shutil.move → 03_reports_markdown{suffix}/{pdf_stem}.md (163–164)
+  src/cli.py:56 export-markdown → Pipeline.export_reports_to_markdown (146)
+      → pdf_mineru.parse_pdf(pdf_path) (163) → shutil.move → 03_reports_markdown{suffix}/{pdf_stem}.md (170–172)
 
 ## 1. 模块职责
 
 - **是什么**：流程编排与状态管理层。负责（a）由 `root_path` 派生全部输入/输出路径；（b）保存运行参数预设；
-  （c）按三段式（解析 / 建库 / 问答）调用各专职模块，并按 `RunConfig.pdf_parser`(70) 在 MinerU（默认）与
+  （c）按三段式（解析 / 建库 / 问答）调用各专职模块，并按 `RunConfig.pdf_parser`(77) 在 MinerU（默认）与
   Docling（回退）两个解析后端间分发；（d）用产物存在性（`_has_files` / `check_databases`）+ 阶段标记决定是否跳过，`--force` 强制重建；
   （e）作为 CLI（`main.py`）与 Web UI（`app_streamlit.py`）共用的稳定 API 面。
 - **不是什么**：不实现 PDF 解析（`src/parsing/docling_parser.py`、`src/parsing/mineru_parser.py`）；不做 markdown 规整（`src/parsing/parsed_merger.py`）；
@@ -76,13 +76,13 @@ Pipeline.__init__ (80) ─► _initialize_paths (86) ─► PipelineConfig (24�
 |---|---|---|---|
 | `PipelineConfig` | 24–56 | 类（带 `@dataclass`，但用自定义 `__init__`） | 从 `root_path` 派生全部输入/输出路径（含对话知识/健康报告） |
 | `RunConfig` | 59–77 | `@dataclass`（装饰器在 58，字段 61–77 均带默认值） | 运行参数：序列化表、父文档检索、BM25、重排、模型、并发、后缀、解析后端、对话知识 |
-| `Pipeline` | 79–606 | 类 | 门面：解析 → markdown → 分块 → 建库 → 问答 + 启动检测/增量状态 |
-| `preprocess_configs` | 608–609 | `dict[str, RunConfig]` | 建库预设：`ser_tab` / `no_ser_tab` |
-| `base_config` | 611–616 | `RunConfig` | `base` 预设（`parallel_requests=10`，`config_suffix="_base"`） |
-| `parent_document_retrieval_config` | 618–625 | `RunConfig` | `pdr` 预设（父文档检索，`parallel_requests=20`，`qwen-plus`） |
-| `max_config` | 628–638 | `RunConfig` | `max` 预设（PDR + 重排 + BM25，`parallel_requests=4`，`qwen-plus`） |
-| `configs` | 641–643 | `dict[str, RunConfig]` | 问答预设：`base` / `pdr` / `max` |
-| `if __name__ == "__main__"` | 650–667 | 脚本入口 | 用 `max_config` 连跑三段 |
+| `Pipeline` | 79–653 | 类 | 门面：解析 → markdown → 分块 → 建库 → 问答 + 启动检测/增量状态 |
+| `preprocess_configs` | 655–656 | `dict[str, RunConfig]` | 建库预设：`ser_tab` / `no_ser_tab` |
+| `base_config` | 658–663 | `RunConfig` | `base` 预设（`parallel_requests=10`，`config_suffix="_base"`） |
+| `parent_document_retrieval_config` | 665–672 | `RunConfig` | `pdr` 预设（父文档检索，`parallel_requests=20`，`qwen-plus`） |
+| `max_config` | 675–685 | `RunConfig` | `max` 预设（PDR + 重排 + BM25，`parallel_requests=4`，`qwen-plus`） |
+| `configs` | 688–690 | `dict[str, RunConfig]` | 问答预设：`base` / `pdr` / `max` |
+| `if __name__ == "__main__"` | 697–714 | 脚本入口 | 用 `max_config` 连跑三段 |
 
 ## 2. 关键类与函数详解
 
@@ -130,7 +130,7 @@ pdf_reports_dir_name="pdf_reports", serialized=False, config_suffix="")`（25）
   因此 dataclass **不会**生成也不覆盖 `__init__`（真正生效的是自定义那个），但会基于**空字段元组**生成 `__eq__` / `__repr__`
   → 任意两个 `PipelineConfig` 实例互相相等，`repr()` 恒为 `PipelineConfig()`，调试时看不到任何路径。
 - `src/pipeline.py:58–59` `RunConfig` 现在是**真正的 `@dataclass`**（装饰器 58、类 59），61–77 的字段各自带默认值，
-  `RunConfig()` 实例持有独立副本；模块级预设（611/618/628）只覆盖自己显式传的字段，未覆盖的（如 `max_config.full_context`）
+  `RunConfig()` 实例持有独立副本；模块级预设（658/665/675）只覆盖自己显式传的字段，未覆盖的（如 `max_config.full_context`）
   取 dataclass 默认值，**不再**在预设之间共享同一份可变状态。
 - 位置参数顺序即 `(root_path, subset_name, questions_file_name, pdf_reports_dir_name, serialized, config_suffix)`，
   调用方（`src/pipeline.py:88–95`）全部用关键字传参，避免顺序踩坑。
@@ -140,22 +140,22 @@ pdf_reports_dir_name="pdf_reports", serialized=False, config_suffix="")`（25）
 | 字段 | 行号 | 默认值 | 实际消费点 |
 |---|---|---|---|
 | `use_serialized_tables` | 61 | `False` | `src/pipeline.py:93` → `PipelineConfig.serialized`；`src/pipeline.py:385` 传给 `PageTextPreparation`（仅 Docling 模式） |
-| `parent_document_retrieval` | 62 | `False` | `src/pipeline.py:548`、`585` → `QuestionsProcessor` |
+| `parent_document_retrieval` | 62 | `False` | `src/pipeline.py:548`、`580` → `QuestionsProcessor` |
 | `use_vector_dbs` | 63 | `True` | **无任何读取点**（全仓库仅此定义行，疑似死字段） |
-| `use_bm25_db` | 64 | `False` | `src/pipeline.py:407`、`480`、`493`、`521`、`535`、`537`、`556`、`593` |
-| `use_doc2query` | 65 | `False` | `src/pipeline.py:438`、`495`、`539`、`558`、`595`；传给 `create_bm25_db(use_generated_questions=...)` 与 `QuestionsProcessor` |
-| `use_dialogue_knowledge` | 66 | `False` | `src/pipeline.py:559`、`596` → `QuestionsProcessor(use_dialogue_knowledge=...)` |
-| `llm_reranking` | 67 | `False` | `src/pipeline.py:549`、`586` |
-| `llm_reranking_sample_size` | 68 | `30` | `src/pipeline.py:550`、`587` |
-| `top_n_retrieval` | 69 | `10` | `src/pipeline.py:551`、`588` |
-| `parallel_requests` | 70 | `1` | `src/pipeline.py:552`；注意 `answer_single_question` 硬编码为 `1`（589） |
+| `use_bm25_db` | 64 | `False` | `src/pipeline.py:407`、`480`、`493`、`521`、`535`、`537`、`556`、`588` |
+| `use_doc2query` | 65 | `False` | `src/pipeline.py:438`、`495`、`539`、`558`、`590`；传给 `create_bm25_db(use_generated_questions=...)` 与 `QuestionsProcessor` |
+| `use_dialogue_knowledge` | 66 | `False` | `src/pipeline.py:559`、`591` → `QuestionsProcessor(use_dialogue_knowledge=...)` |
+| `llm_reranking` | 67 | `False` | `src/pipeline.py:549`、`581` |
+| `llm_reranking_sample_size` | 68 | `30` | `src/pipeline.py:550`、`582` |
+| `top_n_retrieval` | 69 | `10` | `src/pipeline.py:551`、`583` |
+| `parallel_requests` | 70 | `1` | `src/pipeline.py:552`；注意 `answer_single_question` 硬编码为 `1`（584） |
 | `pipeline_details` | 71 | `""` | `src/pipeline.py:568` |
 | `submission_file` | 72 | `True` | `src/pipeline.py:567` |
-| `full_context` | 73 | `False` | `src/pipeline.py:555`、`592` |
-| `api_provider` | 74 | `"dashscope"` | `src/pipeline.py:553`、`590` |
-| `answering_model` | 75 | `"qwen-plus"` | `src/pipeline.py:554`、`591`；`src/cli.py:126` 可用 `--model` 覆盖 |
+| `full_context` | 73 | `False` | `src/pipeline.py:555`、`587` |
+| `api_provider` | 74 | `"dashscope"` | `src/pipeline.py:553`、`585` |
+| `answering_model` | 75 | `"qwen-plus"` | `src/pipeline.py:554`、`586`；`src/cli.py:129` 可用 `--model` 覆盖 |
 | `config_suffix` | 76 | `""` | `src/pipeline.py:94` → `PipelineConfig.answers_file_path` |
-| `pdf_parser` | 77 | `"mineru"` | `src/pipeline.py:306`、`381`；`src/cli.py:37` 由 `--parser` 注入 |
+| `pdf_parser` | 77 | `"mineru"` | `src/pipeline.py:306`、`381`；`src/cli.py:32` 由 `--parser` 注入 |
 
 关键实现要点：
 
@@ -166,13 +166,13 @@ pdf_reports_dir_name="pdf_reports", serialized=False, config_suffix="")`（25）
 - `use_serialized_tables`(61) 是**唯一**被 `PipelineConfig` 消费的字段（93）；其余字段只影响建库之后的问答阶段或路径后缀。
 - `src/pipeline.py:80` 的默认参数 `run_config: RunConfig = RunConfig()` 仍在**函数定义时（导入时）求值一次**，
   整个进程共享同一个实例；若调用方原地修改它，会串到后续所有未显式传参的 `Pipeline`。
-- `answering_model`(75) 默认值已从 `qwen-turbo` 改为 `qwen-plus`；`parent_document_retrieval_config`(618) 与
-  `max_config`(628) 也显式设为 `qwen-plus`，`base_config` 未覆盖、走默认值，因此三个预设实际都用 `qwen-plus`。
-- 模块级预设 `base_config`(611) / `parent_document_retrieval_config`(618) / `max_config`(628) 同样是进程级单例，
-  经 `src/cli.py:100–113`、`src/cli.py:115–135` 直接注入 `Pipeline`；`src/cli.py:126` 用 `dataclasses.replace` 生成一个只改
+- `answering_model`(75) 默认值已从 `qwen-turbo` 改为 `qwen-plus`；`parent_document_retrieval_config`(665) 与
+  `max_config`(675) 也显式设为 `qwen-plus`，`base_config` 未覆盖、走默认值，因此三个预设实际都用 `qwen-plus`。
+- 模块级预设 `base_config`(658) / `parent_document_retrieval_config`(665) / `max_config`(675) 同样是进程级单例，
+  经 `src/cli.py:103–116`、`src/cli.py:118–138` 直接注入 `Pipeline`；`src/cli.py:128–129` 用 `dataclasses.replace` 生成一个只改
   `answering_model` 的**副本**（不改单例），所以 `--model` 只影响当次问答。
 
-### 2.3 `Pipeline`（第 79–606 行）
+### 2.3 `Pipeline`（第 79–653 行）
 
 方法一览：
 
@@ -189,11 +189,11 @@ pdf_reports_dir_name="pdf_reports", serialized=False, config_suffix="")`（25）
 | `create_bm25_db` | 199–211 | 按公司建 BM25 索引（`use_generated_questions=True` 时另建 `{公司}_aug.pkl`） | `use_generated_questions=False` | 无（写 `bm25_dbs`） |
 | `serialize_tables` | 213–224 | 调 LLM 序列化表格并**回写原 JSON** | `max_workers=10` | 无（原地改 `01_parsed_reports/*.json`） |
 | `_compute_input_signature` | 228–246 | sha256(subset.csv + 全部 PDF 内容) | — | `str`（64 位十六进制） |
-| `_state_path`（`@property`） | 249–251 | 状态文件路径 | — | `databases{suffix}/.pipeline_state.json` |
+| `_state_path`（`@property`） | 248–251 | 状态文件路径 | — | `databases{suffix}/.pipeline_state.json` |
 | `_load_state` | 253–259 | 读状态，损坏/缺失返回 `{}` | — | `dict` |
 | `_save_state` | 261–270 | 写状态（含 `updated_at`） | `signature, stages` | 无 |
 | `_update_state` | 272–277 | 合并阶段标记；指纹变了则旧标记全废 | `signature, stage_updates` | 无 |
-| `_output_exists`（`@staticmethod`） | 280–284 | 目录非空 / 文件非空 | `output_path` | `bool` |
+| `_output_exists`（`@staticmethod`） | 279–284 | 目录非空 / 文件非空 | `output_path` | `bool` |
 | `_stage_is_fresh` | 286–293 | 指纹一致 + 阶段已标记 + 产物非空 | `signature, stage_key, output_path` | `bool` |
 | `parse_pdf_reports` | 295–330 | ① 解析 PDF，按 `pdf_parser` 分发（可跳过） | `parallel=True, chunk_size=2, max_workers=10, force=False` | 无（MinerU→markdown / Docling→JSON） |
 | `parse_pdf_reports_mineru` | 332–372 | ①' MinerU 云端解析，直接产出 markdown，支持断点续跑 | `force=False` | 无（写 `03_reports_markdown`） |
@@ -205,7 +205,10 @@ pdf_reports_dir_name="pdf_reports", serialized=False, config_suffix="")`（25）
 | `_build_databases` | 484–495 | 按 `only` 指定阶段（缺省全部）重建数据库；`only=['bm25_dbs']` 时**只**重建 BM25 | `only=None` | 无 |
 | `_bm25_is_stale` | 497–516 | BM25 库是否落后于最新分块（mtime 比较；无 pkl 即过期） | — | `bool` |
 | `process_questions` | 518–570 | ③ 检测/补齐数据库后批量问答并落盘（构造器注入对话知识开关） | `force=False` | 无（写 `answers*.json`） |
-| `answer_single_question` | 572–606 | 单问题即时推理 + 计时日志（同样注入对话知识开关） | `question, kind="string"` | `dict` |
+| `_build_processor` | 572–593 | 按 `run_config` 组装 `QuestionsProcessor`（单问 / 多轮共用，`parallel_requests=1`） | — | `QuestionsProcessor` |
+| `answer_conversation` | 595–610 | 多轮问答：挂载分级记忆后调 `processor.answer_conversation` | `question, session_id, kind, memory` | `dict` |
+| `ask_agent` | 612–636 | 三层混合智能体问答（`mode=auto/reactive/deliberative`） | `question, session_id, model, max_steps, memory, mode, on_step` | `dict` |
+| `answer_single_question` | 638–653 | 单问题即时推理 + 计时日志（同样注入对话知识开关） | `question, kind="string"` | `dict` |
 
 关键实现要点：
 
@@ -227,11 +230,11 @@ pdf_reports_dir_name="pdf_reports", serialized=False, config_suffix="")`（25）
 - `src/pipeline.py:318–327` 顺序分支：`--sequential`，重建 `PDFParser` 后调 `parse_and_export`（326），便于单进程调试。
 - `src/pipeline.py:330`：Docling 分支解析成功后一次性把 `parsed=True` 与全部下游标记置 `False`，保证「重新解析 → 下游全部失效」。
 - 注意 `src/pipeline.py:311` 的跳过分支**不刷新**下游标记，因此解析被跳过时下游是否新鲜完全由 ② 自己判断。
-- **MinerU 分支（341–372）**：`341–344` 先算指纹并 `sorted(glob("*.pdf"))`，一份 PDF 都没有时直接 `FileNotFoundError`；
+- **MinerU 分支（332–372）**：`341–344` 先算指纹并 `sorted(glob("*.pdf"))`，一份 PDF 都没有时直接 `FileNotFoundError`；
   `src/pipeline.py:348` 用状态里的 `input_signature` 与新指纹比较得到 `input_changed`；`350–353` 组装 `pending`
   （`force` / 输入变化 / 目标 md 不存在）。**`pending` 为空时只补 `parsed`+`markdown` 标记并 return（354–357），
   重跑不会重复消耗 MinerU 配额**；否则 `src/pipeline.py:359` 先 `pdf_mineru.check_credentials()` 只读预检
-  （`src/parsing/mineru_parser.py:75`，只发一次探测请求、不消耗解析配额；key 缺失/过期立即抛 `RuntimeError`），`361` 建目录，
+  （`src/parsing/mineru_parser.py:77`，只发一次探测请求、不消耗解析配额；key 缺失/过期立即抛 `RuntimeError`），`361` 建目录，
   `363–369` 逐份 `pdf_mineru.parse_pdf`(366) 后 `shutil.move`(368) 到 `{pdf_stem}.md`，最后 `src/pipeline.py:371` 写
   `parsed=True, markdown=True, chunked/vectorized/bm25=False`。
 
@@ -263,19 +266,19 @@ pdf_reports_dir_name="pdf_reports", serialized=False, config_suffix="")`（25）
   `new_challenge_pipeline=True` 硬编码（546）；`use_dialogue_knowledge` / `dialogue_knowledge_path` 在 559–560。
 - `src/pipeline.py:563` 输出文件名永远经 `_get_next_available_filename`（444–463）取「下一个可用名」，
   即 `answers_qwen_plus.json` 已存在时写 `answers_qwen_plus_01.json`，**从不覆盖**。
-- `src/pipeline.py:589` 在 `answer_single_question` 中把 `parallel_requests` 硬编码为 `1`，
-  忽略 `run_config.parallel_requests`；该方法还输出三段 `[计时]` 日志（600、604、605）。
+- `src/pipeline.py:584` 在 `answer_single_question` 中把 `parallel_requests` 硬编码为 `1`，
+  忽略 `run_config.parallel_requests`；该方法还输出三段 `[计时]` 日志（647、651、652）。
 
-**启动时数据库检测（465–516）**
+**启动时数据库检测（466–516）**
 
-- `_has_files(path)`（465–471，`@staticmethod`）：`path.exists() and any(path.iterdir())`，`OSError` 时返回 `False`；
+- `_has_files(path)`（466–471，`@staticmethod`）：`path.exists() and any(path.iterdir())`，`OSError` 时返回 `False`；
   只看「目录存在且非空」，不看内容、不看输入签名。
 - `check_databases()`（473–482）：返回 `{chunked_reports, vector_dbs, company_documents[, bm25_dbs]: bool}`，
   仅 `use_bm25_db=True` 时才把 `bm25_dbs` 纳入检测（480–481）。
 - `_build_databases(only=None)`（484–495）：`only` 缺省为 `{chunked_reports, vector_dbs, bm25_dbs}`；
   含 `chunked_reports` → 分块（487–489）；含 `vector_dbs` 或 `company_documents` → 建向量库（490–492）；
   含 `bm25_dbs` 且开关打开 → 建 BM25（493–495）。因此只缺 `company_documents` 也会触发整个向量库重建。
-  **`only=['bm25_dbs']` 时只走 493–495**，这正是新 CLI `build-bm25`（`src/cli.py:190–199`，调用点 `src/cli.py:199`）
+  **`only=['bm25_dbs']` 时只走 493–495**，这正是新 CLI `build-bm25`（`src/cli.py:193–202`，调用点 `src/cli.py:202`）
   的实现方式：不动分块与向量库，仅重建 `{公司}.pkl`；其中 `use_generated_questions=self.run_config.use_doc2query`（495）
   决定是否同时产出 `{公司}_aug.pkl`。
 - 两个消费点：`process_parsed_reports` 用 5 个 `_has_files` 组合成 `products_ok`（408–414）做「产物存在即跳过」；
@@ -286,14 +289,14 @@ pdf_reports_dir_name="pdf_reports", serialized=False, config_suffix="")`（25）
 - `_compute_input_signature`（228–246）：`hashlib.sha256()` 依次喂入 `b"subset\x00"` + `subset.csv` 字节 + `b"\x00"`
   （236–239，仅当 CSV 存在），再按 `sorted(glob("*.pdf"))` 顺序喂入 `pdf_path.name`(242) + 文件全字节(244)；
   文件名参与哈希，所以 PDF 改名也会触发重建。
-- `_state_path`（249–251）：`databases{suffix}/.pipeline_state.json`——**随配置后缀隔离**，
+- `_state_path`（248–251）：`databases{suffix}/.pipeline_state.json`——**随配置后缀隔离**，
   `ser_tab` 与 `no_ser_tab` 各有一份状态。
 - `_load_state`（253–259）：文件不存在或 `json.JSONDecodeError` / `OSError` 时返回 `{}`（`except` 在 258）。
 - `_save_state`（261–270）：先 `mkdir(parents=True, exist_ok=True)`(262)，写入
   `{"input_signature": str, "stages": {阶段名: bool}, "updated_at": "%Y-%m-%d %H:%M:%S"}`（263–270）。
 - `_update_state`（272–277）：`src/pipeline.py:275` 若旧 `input_signature` 与新值不同则 `stages = {}`（旧标记全作废），
   再 `update(stage_updates)`(276) 并落盘。
-- `_output_exists`（280–284）：目录 → `any(output_path.iterdir())`（有任何条目即算存在，283）；文件 → `size > 0`（284）。
+- `_output_exists`（279–284）：目录 → `any(output_path.iterdir())`（有任何条目即算存在，283）；文件 → `size > 0`（284）。
 - `_stage_is_fresh`（286–293）：三道闸——指纹一致(289)、`stages[stage_key]` 为真(291)、产物非空(293)。
 - 实际落盘的阶段键共有 5 个：`parsed`、`markdown`、`chunked`、`vectorized`、`bm25`，写入点为 330、356、371、435–441。
   其中只有 `parsed` 仍被 `_stage_is_fresh` 消费（Docling 分支 311）；`process_parsed_reports` 的启动跳过已改为
@@ -307,16 +310,16 @@ pdf_reports_dir_name="pdf_reports", serialized=False, config_suffix="")`（25）
   `dialogue_knowledge_path = knowledge_path / "dialogue_knowledge.json"`、`health_report_path = knowledge_path / "health_reports"`。
   它们挂在 `databases_path` 下，因此只随 `serialized` 后缀变化（`databases` / `databases_ser_tab`），**不随 `config_suffix` 变化**。
 - `src/pipeline.py:66` `RunConfig.use_dialogue_knowledge: bool = False` 紧跟在 `use_doc2query` 之后，默认关闭。
-- `src/pipeline.py:559–560`（`process_questions`）与 `src/pipeline.py:596–597`（`answer_single_question`）两处
+- `src/pipeline.py:559–560`（`process_questions`）与 `src/pipeline.py:591–592`（`_build_processor`，单问 / 多轮共用）两处
   `QuestionsProcessor(...)` 构造都显式传入 `use_dialogue_knowledge=self.run_config.use_dialogue_knowledge` 与
   `dialogue_knowledge_path=self.paths.dialogue_knowledge_path`，因此开不开、读哪个文件完全由 `RunConfig` + 路径派生决定。
-- 生产/消费闭环：`src/cli.py:138–157` 的 `distill-dialogue` 把历史问答蒸馏结果写到
-  `pipeline.paths.dialogue_knowledge_path`（`src/cli.py:150`），并渲染同名 `.md`；`src/cli.py:160–187` 的 `health-check` 把报告写到
-  `pipeline.paths.health_report_path`（`src/cli.py:185`）。两者都用 `Pipeline(root_path)` 默认配置（`serialized=False`），
+- 生产/消费闭环：`src/cli.py:141–160` 的 `distill-dialogue` 把历史问答蒸馏结果写到
+  `pipeline.paths.dialogue_knowledge_path`（`src/cli.py:153`），并渲染同名 `.md`（`src/cli.py:157`）；`src/cli.py:163–190` 的 `health-check` 把报告写到
+  `pipeline.paths.health_report_path`（`src/cli.py:188`）。两者都用 `Pipeline(root_path)` 默认配置（`serialized=False`），
   即默认读写 `databases/knowledge/`。
 - 问答侧真正读取该文件的是 `QuestionsProcessor`：构造时按 `use_dialogue_knowledge and dialogue_knowledge_path` 创建
   `DialogueKnowledgeStore`，并在 `get_answer_for_company` 里把 `build_context(question)` 的前缀拼到 `rag_context` 前面
-  （`src/qa/processor.py:43–46`、`177–181`，详见 `docs/src/questions_processing.md` §2.11）。
+  （`src/qa/processor.py:43–46`、`184–186`，详见 `docs/src/questions_processing.md` §2.11）。
 
 ## 3. 数据流
 
@@ -333,7 +336,7 @@ pdf_reports/*.pdf ──(241–245)───────────────
    │   pending 为空 ─► return（不烧配额，354–357）                            │
    │ pdf_parser == "docling"                                                 │
    │   signature ──_stage_is_fresh(311)── 命中 ─► return（不碰下游）          │
-   │   未命中 ─► parse_pdf_reports_parallel(123–144) 或顺序分支(315–327)      │
+   │   未命中 ─► parse_pdf_reports_parallel(123–144) 或顺序分支(318–327)      │
    │            └─► 01_parsed_reports/{stem}.json (+01_parsed_reports_debug/) │
    │ _update_state：MinerU 371（markdown=True）/ Docling 330（markdown=False）│
    └─────────────────────────────────────────────────────────────────────────┘
@@ -365,77 +368,77 @@ pdf_reports/*.pdf ──(241–245)───────────────
           ─shutil.move(171)─► 03_reports_markdown{pdf_stem}.md   ← 与 ① 的 MinerU 产物同目录、同命名规则
 ```
 
-对话知识/健康报告是**独立于三段主流程的旁路**：`distill-dialogue`（`src/cli.py:138–157`）从 `answers_*.json` 蒸馏出
-`databases/knowledge/dialogue_knowledge.json`（`src/cli.py:150`）；`health-check`（`src/cli.py:160–187`）扫描
-`databases/chunked_reports` 后在 `databases/knowledge/health_reports/` 下写 markdown + JSON（`src/cli.py:185`）。
+对话知识/健康报告是**独立于三段主流程的旁路**：`distill-dialogue`（`src/cli.py:141–160`）从 `answers_*.json` 蒸馏出
+`databases/knowledge/dialogue_knowledge.json`（`src/cli.py:153`）；`health-check`（`src/cli.py:163–190`）扫描
+`databases/chunked_reports` 后在 `databases/knowledge/health_reports/` 下写 markdown + JSON（`src/cli.py:188`）。
 问答阶段只有显式打开 `RunConfig.use_dialogue_knowledge`（`src/pipeline.py:66`）时，`QuestionsProcessor` 才会把
-`DialogueKnowledgeStore.build_context(question)` 的文本前置拼进 `rag_context`（`src/qa/processor.py:177–181`），
+`DialogueKnowledgeStore.build_context(question)` 的文本前置拼进 `rag_context`（`src/qa/processor.py:184–186`），
 不改变任何向量库 / BM25 产物。
 
 ## 4. 依赖与配置
 
 | 类别 | 内容 | 说明 |
 |---|---|---|
-| 标准库 | `logging`(6)、`os`(7)、`json`(8)、`hashlib`(9)、`shutil`(11)、`time`(12)、`pathlib.Path`(3)、`dataclasses.dataclass`(2)、`typing.Dict`(4) | `os` 仅用于 `os.makedirs`(161、349) |
-| 第三方库 | `pandas`(10) | 仅 `_convert_json_to_csv_if_needed` 的 `pd.DataFrame`(102) / `to_csv`(104) |
-| 第三方库 | `pyprojroot.here`(5) | 项目根定位；用于 `download_docling_models`(113–114) 与 `__main__`(634) |
+| 标准库 | `logging`(6)、`os`(7)、`json`(8)、`hashlib`(9)、`shutil`(11)、`time`(12)、`pathlib.Path`(3)、`dataclasses.dataclass`(2)、`typing.Dict`(4) | `os` 仅用于 `os.makedirs`(168、361) |
+| 第三方库 | `pandas`(10) | 仅 `_convert_json_to_csv_if_needed` 的 `pd.DataFrame`(109) / `to_csv`(111) |
+| 第三方库 | `pyprojroot.here`(5) | 项目根定位；用于 `download_docling_models`(120–121) 与 `__main__`(700) |
 | 项目内模块 | `PDFParser`(14)、`pdf_mineru`(15)、`PageTextPreparation`(16)、`TextSplitter`(17)、`VectorDBIngestor`(18)、`BM25Ingestor`(19)、`QuestionsProcessor`(20)、`TableSerializer`(21) | 全部为**模块级 import**，任一下游依赖缺失会导致本模块导入失败 |
 | 环境变量（间接） | `HF_ENDPOINT` | Docling 模型下载镜像，见 `.env:3`（`src/parsing/docling_parser.py` 侧使用） |
-| 环境变量（间接） | `MINERU_API_KEY` | MinerU 解析必需：`parse_pdf_reports_mineru` 的 `check_credentials`(347) 与 `export_reports_to_markdown` → `parse_pdf`(156) 都会用到，见 `.env:12` |
-| 文件/目录 | `subset.json`/`subset.csv`(94–95,104)、`pdf_reports/*.pdf`(130,229,330)、`answers*.json`(34,548)、`01_parsed_reports`(48)、`03_reports_markdown{suffix}`(51)、`databases{suffix}`(36)、`.pipeline_state.json`(251) | 全部由 `PipelineConfig`(24–56) 派生 |
+| 环境变量（间接） | `MINERU_API_KEY` | MinerU 解析必需：`parse_pdf_reports_mineru` 的 `check_credentials`(359) 与 `export_reports_to_markdown` → `parse_pdf`(163) 都会用到，见 `.env:12` |
+| 文件/目录 | `subset.json`/`subset.csv`(101–104)、`pdf_reports/*.pdf`(137,241,325,342)、`answers*.json`(34,563)、`01_parsed_reports`(48)、`03_reports_markdown{suffix}`(51)、`databases{suffix}`(36)、`.pipeline_state.json`(251) | 全部由 `PipelineConfig`(24–56) 派生 |
 | 文件/目录（对话知识） | `databases{suffix}/knowledge/dialogue_knowledge.json`(55)、`databases{suffix}/knowledge/health_reports/`(56) | `distill-dialogue` / `health-check` 的产物；问答侧由 `use_dialogue_knowledge`(66) 决定是否读取 |
 | 状态文件 | `databases{suffix}/.pipeline_state.json` | 结构 `{input_signature, stages{5 键}, updated_at}`（261–270） |
-| 模块级全局 | `preprocess_configs`(608)、`base_config`(611)、`parent_document_retrieval_config`(618)、`max_config`(628)、`configs`(641) | 导入即构造的 `RunConfig` 单例 |
-| 启动副作用 | `logging.basicConfig(level=logging.DEBUG)`（112、122、307） | 会抬高整个进程的日志级别 |
+| 模块级全局 | `preprocess_configs`(655)、`base_config`(658)、`parent_document_retrieval_config`(665)、`max_config`(675)、`configs`(688) | 导入即构造的 `RunConfig` 单例 |
+| 启动副作用 | `logging.basicConfig(level=logging.DEBUG)`（119、129、319） | 会抬高整个进程的日志级别 |
 | 依赖声明 | `requirements.txt` | `pandas==2.2.3`、`pyprojroot==0.3.0`、`click==8.1.7`、`dashscope==1.27.7` 等；`docling` 系列钉版注释见该文件 |
 
 ## 5. 调用关系
 
 上游（谁调用它）：
 
-- `src/cli.py:5` `from src.pipeline import Pipeline, RunConfig, configs, preprocess_configs`
+- `src/cli.py:7` `from pipeline import Pipeline, RunConfig, configs, preprocess_configs`
 - `src/cli.py:25` `download_models` 命令 → `Pipeline.download_docling_models()`
-- `src/cli.py:28` `--parser [mineru|docling]`（`default='mineru'`）→ `src/cli.py:36` `RunConfig(pdf_parser=parser)`；
-  `src/cli.py:40` → `pipeline.parse_pdf_reports(parallel, chunk_size, max_workers, force)`
-- `src/cli.py:47` + `src/cli.py:50` `serialize_tables` 命令 → `Pipeline(root_path)` + `pipeline.serialize_tables(max_workers)`
-- `src/cli.py:52` + `src/cli.py:62` + `src/cli.py:69` `export-markdown` 命令 → 无参数时 `pipeline.paths.pdf_reports_dir.glob('*.pdf')`(62)，
-  逐个 `pipeline.export_reports_to_markdown(name)`(69)
-- `src/cli.py:77–78` + `src/cli.py:81` `process_reports` 命令 → `preprocess_configs[config]` → `pipeline.process_parsed_reports(force)`
-- `src/cli.py:85` `--model`（`default=None`）→ `src/cli.py:92` `replace(run_config, answering_model=model)` 覆盖
-  `RunConfig.answering_model`（默认仍取 config 预设）；`src/cli.py:86` 新增 `--force`；`src/cli.py:90–93` + `src/cli.py:96`
+- `src/cli.py:32` `--parser [mineru|docling]`（`default='mineru'`）→ `src/cli.py:40` `RunConfig(pdf_parser=parser)`；
+  `src/cli.py:44` → `pipeline.parse_pdf_reports(parallel, chunk_size, max_workers, force)`
+- `src/cli.py:47–48` + `src/cli.py:51` 定义 `serialize-tables` 命令 → `Pipeline(root_path)` + `pipeline.serialize_tables(max_workers)`（调用点 `src/cli.py:54`）
+- `src/cli.py:56` + `src/cli.py:66` + `src/cli.py:73` `export-markdown` 命令 → 无参数时 `pipeline.paths.pdf_reports_dir.glob('*.pdf')`(66)，
+  逐个 `pipeline.export_reports_to_markdown(name)`(73)
+- `src/cli.py:103–105` + `src/cli.py:116` `process_reports` 命令 → `preprocess_configs[config]` → `pipeline.process_parsed_reports(force)`
+- `src/cli.py:120` `--model`（`default=None`）→ `src/cli.py:129` `replace(run_config, answering_model=model)` 覆盖
+  `RunConfig.answering_model`（默认仍取 config 预设）；`src/cli.py:121` 新增 `--force`；`src/cli.py:124–133` + `src/cli.py:138`
   `process_questions` 命令 → `configs[config]` → `pipeline.process_questions(force=force)`
-- `src/cli.py:115–135` `process-questions` 另新增 `--dialogue-knowledge`（`src/cli.py:120`），置位时
-  `replace(run_config, use_dialogue_knowledge=True)`（`src/cli.py:129–130`）再交给 `pipeline.process_questions`。
-- `src/cli.py:190–199` `build-bm25` 命令 → `preprocess_configs[config]` + `use_bm25_db=True`（`src/cli.py:195–196`）→
-  `pipeline._build_databases(only=['bm25_dbs'])`（`src/cli.py:199`）；`--doc2query` 经 `use_doc2query` 最终变成
+- `src/cli.py:118–138` `process-questions` 另新增 `--dialogue-knowledge`（`src/cli.py:123`），置位时
+  `replace(run_config, use_dialogue_knowledge=True)`（`src/cli.py:132–133`）再交给 `pipeline.process_questions`。
+- `src/cli.py:193–202` `build-bm25` 命令 → `preprocess_configs[config]` + `use_bm25_db=True`（`src/cli.py:199`）→
+  `pipeline._build_databases(only=['bm25_dbs'])`（`src/cli.py:202`）；`--doc2query` 经 `use_doc2query` 最终变成
   `create_bm25_db(use_generated_questions=True)`。
-- `src/cli.py:138–157` `distill-dialogue` 命令 → `dialogue_distillation.distill_answers(..., output_path=pipeline.paths.dialogue_knowledge_path)`
-  （`src/cli.py:150`），再用 `write_knowledge_markdown` 生成同名 `.md`（`src/cli.py:154`）。
-- `src/cli.py:160–187` `health-check` 命令 → `KnowledgeBaseHealthChecker.generate_health_report` →
-  `write_report(report, pipeline.paths.health_report_path)`（`src/cli.py:185`）。
-- `app_streamlit.py:32` `pipeline.answer_single_question(user_question, kind="string")`（本仓库中该方法的唯一调用点）
-- `src/pipeline.py:650–667` `__main__`：`Pipeline(root_path, run_config=max_config)`(656) → `parse_pdf_reports()`(659)
-  → `process_parsed_reports()`(662) → `process_questions()`(665)
+- `src/cli.py:141–160` `distill-dialogue` 命令 → `dialogue_distillation.distill_answers(..., output_path=pipeline.paths.dialogue_knowledge_path)`
+  （`src/cli.py:153`），再用 `write_knowledge_markdown` 生成同名 `.md`（`src/cli.py:157`）。
+- `src/cli.py:163–190` `health-check` 命令 → `KnowledgeBaseHealthChecker.generate_health_report` →
+  `write_report(report, pipeline.paths.health_report_path)`（`src/cli.py:188`）。
+- `app_streamlit.py:181` `pipeline.answer_single_question(user_question, kind="string")`（本仓库中该方法的唯一调用点）
+- `src/pipeline.py:697–714` `__main__`：`Pipeline(root_path, run_config=max_config)`(703) → `parse_pdf_reports()`(706)
+  → `process_parsed_reports()`(709) → `process_questions()`(712)
 
 下游（它调用谁）：
 
-- `src/pipeline.py:14` → `PDFParser`；调用点：`113`（下载模型）、`124–128` + `132–136`（并行）、`308–314`（顺序）
-- `src/pipeline.py:15` → `pdf_mineru`；调用点：`check_credentials`(347)、`parse_pdf`(156 单文件旁路 / 354 批量主路径)
-- `src/pipeline.py:16` → `PageTextPreparation`；调用点：`372–375` 构造、`376–379` `export_to_markdown`
+- `src/pipeline.py:14` → `PDFParser`；调用点：`120`（下载模型）、`131–134` + `139–143`（并行）、`320–326`（顺序）
+- `src/pipeline.py:15` → `pdf_mineru`；调用点：`check_credentials`(359)、`parse_pdf`(163 单文件旁路 / 366 批量主路径)
+- `src/pipeline.py:16` → `PageTextPreparation`；调用点：`384–387` 构造、`388–391` `export_to_markdown`
   （目标方法定义在 `src/parsing/parsed_merger.py:413`）；**仅 `pdf_parser="docling"` 时执行**
-- `src/pipeline.py:17` → `TextSplitter`；`src/pipeline.py:171` 构造、`175–179` `split_markdown_reports`
+- `src/pipeline.py:17` → `TextSplitter`；`src/pipeline.py:178` 构造、`182–186` `split_markdown_reports`
   （定义在 `src/chunking/splitter.py:198`；其内部调 `split_markdown_pages`(180) 产出整页 `pages`）
-- `src/pipeline.py:18` → `VectorDBIngestor`；`src/pipeline.py:188` 构造、`189` `process_reports`
-  （定义在 `src/indexing/ingestion.py:178`；`_merge_company_pages`(64) 把各报告页合并进 `content.pages`）
-- `src/pipeline.py:19` → `BM25Ingestor`；`src/pipeline.py:197` 构造、`198` `process_reports`
-  （定义在 `src/indexing/ingestion.py:97`）
-- `src/pipeline.py:20` → `QuestionsProcessor`；`src/pipeline.py:530–546`（批量）、`564–580`（单问）；
-  下游方法 `process_all_questions`（`src/qa/processor.py:470`）、`process_single_question`（`src/qa/processor.py:546`）
-- `src/pipeline.py:21` → `TableSerializer`；`src/pipeline.py:207` 构造、`208–211` `process_directory_parallel`
+- `src/pipeline.py:18` → `VectorDBIngestor`；`src/pipeline.py:195` 构造、`196` `process_reports`
+  （定义在 `src/indexing/ingestion.py:188`；`_merge_company_pages`(67) 把各报告页合并进 `content.pages`）
+- `src/pipeline.py:19` → `BM25Ingestor`；`src/pipeline.py:208` 构造、`209` `process_reports`
+  （定义在 `src/indexing/ingestion.py:100`）
+- `src/pipeline.py:20` → `QuestionsProcessor`；`src/pipeline.py:542–561`（批量）、`574–593`（单问 / 多轮）；
+  下游方法 `process_all_questions`（`src/qa/processor.py:493`）、`process_single_question`（`src/qa/processor.py:622`）
+- `src/pipeline.py:21` → `TableSerializer`；`src/pipeline.py:219` 构造、`220–223` `process_directory_parallel`
   （定义在 `src/tables/serializer.py:256`；其 `process_file`（`src/tables/serializer.py:221`）在
   `src/tables/serializer.py:246–247` 把结果**写回原 JSON**）
-- 文件系统：`shutil.move`（`src/pipeline.py:164`、`356`）、`os.makedirs`（161、349）、`Path.glob`（130、229、330）、
-  `json`（100、245、257）
+- 文件系统：`shutil.move`（`src/pipeline.py:171`、`368`）、`os.makedirs`（168、361）、`Path.glob`（137、241、325、342）、
+  `json`（107、257、269）
 - PDR 下游：`src/chunking/splitter.py:180` `split_markdown_pages` 聚出整页文本，`split_markdown_reports`(198) 落盘
   `{"content": {"chunks": [...], "pages": [...]}}`；`src/indexing/ingestion.py:64` `_merge_company_pages` 把各报告页合并进
   `company_documents/*.json` 的 `content.pages`；`src/retrieval/hybrid.py:21` `find_parent_page` 按 `page` + `sha1` 取父页。
@@ -444,18 +447,18 @@ pdf_reports/*.pdf ──(241–245)───────────────
 
 - `src/pipeline.py:306–308` **MinerU 模式下并行参数全部失效**：只要 `pdf_parser == "mineru"` 就直接
   `parse_pdf_reports_mineru(force)` 并 `return`，`parallel` / `chunk_size` / `max_workers` 三个形参(295)被静默忽略；
-  `src/cli.py:41` 仍照传、`src/cli.py:40` 还会把这三个值打印出来，容易误以为 MinerU 走了并行分片。
+  `src/cli.py:44` 仍照传、`src/cli.py:43` 还会把这三个值打印出来，容易误以为 MinerU 走了并行分片。
 - `src/pipeline.py:350–353` **断点续跑只补缺失的 md**：`pending` 由 `force or input_changed or not self._output_exists(targets[pdf])`
   决定，所以中途失败后重跑不会重复消耗 MinerU 配额；但 `src/pipeline.py:348` 的 `input_changed` 取自状态文件里的
   `input_signature`，**状态文件被删/损坏时会被视为「输入已变」→ 全量重解析**。
-- `src/pipeline.py:359` **凭证预检不烧配额**：`pdf_mineru.check_credentials()`（`src/parsing/mineru_parser.py:75`）只发一次只读请求
+- `src/pipeline.py:359` **凭证预检不烧配额**：`pdf_mineru.check_credentials()`（`src/parsing/mineru_parser.py:77`）只发一次只读请求
   （`/extract-results/batch/credential-probe`），`MINERU_API_KEY` 缺失或已过期（HTTP 401/403、`A0202`/`A0211`）时立即抛
   `RuntimeError` 并提示更新 `.env`，不会传了一半才失败。
 - `src/pipeline.py:381–383` **MinerU 模式下 markdown 规整是空操作**：`export_parsed_reports_to_markdown` 直接打印
   「MinerU 模式下 markdown 已在解析阶段由 MinerU 直接生成，跳过 Docling 规整步骤。」并 `return`。连带后果是
   MinerU 流程**不产出 `01_parsed_reports`**，`serialize_tables`(213–224) 的表格序列化结果无人消费——
   `preprocess_configs['ser_tab']` 在 MinerU 默认流程里**不影响 markdown 内容**（要吃到序列化表格必须 `--parser docling`）。
-- `src/pipeline.py:356`、`371` **`parsed` 标记语义随解析器漂移**：Docling 分支表示「`01_parsed_reports` 已就绪」，
+- `src/pipeline.py:330`、`371` **`parsed` 标记语义随解析器漂移**：Docling 分支表示「`01_parsed_reports` 已就绪」，
   MinerU 分支表示「`03_reports_markdown` 已就绪」并把 `markdown` 一并置真；因为 MinerU 在 306 就 return，
   `_stage_is_fresh(..., "parsed", parsed_reports_path)`(311) 根本不会执行，同一个键的含义取决于上次用的解析器。
 - `src/pipeline.py:537–539` **BM25 自愈仍不写状态**：`process_questions` 里补建 BM25 后**没有调用 `_update_state`**，
@@ -468,11 +471,11 @@ pdf_reports/*.pdf ──(241–245)───────────────
   否则 `src/retrieval/hybrid.py:113` 的 `chunk = chunks[index]` 会抛 `IndexError: list index out of range`
   （换解析器后分块总数由 650 变 352，旧索引即触发此问题）。
 - `src/pipeline.py:146` **命名与语义不符**：形参叫 `file_name`，但 docstring（147–152）已改为「本地 PDF 路径」，
-  且 `src/pipeline.py:163` 传给 `pdf_mineru.parse_pdf(pdf_path)` 的是完整 `Path`（`src/parsing/mineru_parser.py:243` 要求真实存在的文件）。
+  且 `src/pipeline.py:163` 传给 `pdf_mineru.parse_pdf(pdf_path)` 的是完整 `Path`（`src/parsing/mineru_parser.py:325–326` 要求真实存在的文件）。
   路径解析顺序（153–156）是「绝对路径 → `pdf_reports_dir/相对路径`（存在才用）→ `cwd/相对路径`」，
   传错名字时会落到 `cwd` 再抛 `FileNotFoundError`（157–160）。
 - `src/pipeline.py:164–166` **静默失败**：MinerU 返回的 markdown 路径不存在时只 `print` 后 `return`，
-  不抛异常；`src/cli.py:68–70` 的批量循环因此不会中断，也不会报告哪份失败。
+  不抛异常；`src/cli.py:71–73` 的批量循环因此不会中断，也不会报告哪份失败。
 - `src/pipeline.py:146` 与 `src/pipeline.py:374` **两条 MinerU 通道分工不同**：`export_reports_to_markdown` 是单文件旁路
   （命名 `{pdf_stem}.md`，170），`parse_pdf_reports_mineru` 是批量主路径（同样 `{pdf_stem}.md`，366–368）。
   Docling 分支仍写 `{sha1_name}.md`（`src/parsing/parsed_merger.py:434`）；MinerU 模式下 374 已跳过，
@@ -485,7 +488,7 @@ pdf_reports/*.pdf ──(241–245)───────────────
   且 `parse_pdf_reports_mineru`(341)、`parse_pdf_reports`(310) 与 `process_parsed_reports`(406) 各调一次——
   年报体积大、份数多时，「检查是否需要干活」的成本接近「全量读盘」，增量跳过省的是解析/嵌入，不是 IO。
 - `src/pipeline.py:80` **可变默认参数**：`run_config: RunConfig = RunConfig()` 在模块导入时构造一次并被所有
-  未传参的 `Pipeline` 共享；配合模块级单例预设（608/611/618/628/641），原地修改会跨实例串味。
+  未传参的 `Pipeline` 共享；配合模块级单例预设（655/658/665/675/688），原地修改会跨实例串味。
 - `src/pipeline.py:101–102` **与 `subset_name` 不一致**：`PipelineConfig` 用 `subset_name`（25、30）派生 `subset_path`，
   但 `_convert_json_to_csv_if_needed` 硬编码 `"subset.json"` / `"subset.csv"`；自定义 `subset_name` 时永不触发转换。
   同时 `src/pipeline.py:113–114` 把转换异常 `print` 掉继续跑。
@@ -494,7 +497,7 @@ pdf_reports/*.pdf ──(241–245)───────────────
 - `src/pipeline.py:63` **死字段**：`RunConfig.use_vector_dbs` 全仓库只有定义行，无任何读取点；
   `process_parsed_reports`(394) 无条件建向量库，无法通过该开关关闭。
 - `src/pipeline.py:279–284` **新鲜度误判**：`_output_exists` 只要求目录里「有任意条目」，
-  陈旧/残留/空产物同样算非空；`_has_files`(465–471) 与 `check_databases`(473–482) 更进一步把「存在即跳过」用于 ②/③，
+  陈旧/残留/空产物同样算非空；`_has_files`(466–471) 与 `check_databases`(473–482) 更进一步把「存在即跳过」用于 ②/③，
   报告改名、删除或只建了一半的库都不会触发重建（同类问题亦见 `docs/src/parsed_reports_merging.md` 里对 `_output_exists` 的说明）。
 - `src/pipeline.py:408–414` **「产物存在即跳过」会漏掉数据更新**：5 个目录非空就直接 return（415–422），输入指纹变化
   只在 417–419 打印提示、**不重建**；改了 PDF 或 `subset.csv` 后必须 `--force`，否则继续用旧库。
@@ -504,7 +507,7 @@ pdf_reports/*.pdf ──(241–245)───────────────
   且「检查存在 → 之后写入」之间存在竞态，两个 `process-questions` 并发会写到同一个 `_NN` 文件。
 - `src/pipeline.py:563` **答案文件只增不减**：`answers{config_suffix}.json` 存在即改用 `_01`、`_02`……
   每跑一次问答就多一个文件（`data/stock_data/` 下已可见 `answers_qwen_plus.json`、`_01` 及历史 `answers_qwen_turbo*.json` 与配套 `_debug` 文件）。
-- `src/pipeline.py:589` **配置不一致**：`answer_single_question` 硬编码 `parallel_requests=1`，
+- `src/pipeline.py:584` **配置不一致**：`answer_single_question` 硬编码 `parallel_requests=1`，
   完全忽略 `run_config.parallel_requests`（与 `process_questions` 的 552 行行为不同）。
 - `src/pipeline.py:384–387` **固定 `serialized_tables_instead_of_markdown=False`**：即使
   `use_serialized_tables=True`（`preprocess_configs['ser_tab']`），也只是「优先拼接序列化表格文本」，
@@ -516,14 +519,14 @@ pdf_reports/*.pdf ──(241–245)───────────────
 - `src/pipeline.py:117–121` `download_docling_models` 强依赖存在的样本文件 `src/dummy_report.pdf`
   （仓库内已存在，268,963 字节），且 `src/parsing/docling_parser.py:178–183` 只要有一份失败就整批抛 `RuntimeError`。
 - `src/pipeline.py:318–327` 顺序分支与并行分支**参数不一致**：顺序分支不接受 `chunk_size` / `max_workers`，
-  所以 CLI 的 `--chunk-size` / `--max-workers` 在 `--sequential` 下被静默忽略（`src/cli.py:40` 仍照传）——
+  所以 CLI 的 `--chunk-size` / `--max-workers` 在 `--sequential` 下被静默忽略（`src/cli.py:44` 仍照传）——
   与 MinerU 模式下三个参数一并失效是同一类问题。
-- `src/pipeline.py:524` 起 `process_questions` 已有 `check_databases()` 预检，但 `answer_single_question`(572) 没有，
-  Web UI 路径（`app_streamlit.py:32`）未建库时仍会把错误抛给 `QuestionsProcessor` 内部。
+- `src/pipeline.py:524` 起 `process_questions` 已有 `check_databases()` 预检，但 `answer_single_question`(638) 没有，
+  Web UI 路径（`app_streamlit.py:181`）未建库时仍会把错误抛给 `QuestionsProcessor` 内部。
 - `src/pipeline.py:123–144` **docstring 与签名不符**：参数说明写 `num_workers`，实际形参名是 `max_workers`(123)；
   而 `src/pipeline.py:318–327` 的顺序分支根本不接收这两个参数（上文已述），文档读者容易被双重误导。
-- `src/pipeline.py:614`、`622`、`635` **`pipeline_details` 文案与实际模型仍不完全一致**：分别写 `llm = GPT-4o-mini` /
-  `llm = GPT-4o` / `llm = qwen-plus`；`answering_model` 在 623、636 都是 `"qwen-plus"`（默认值 75 也是 `qwen-plus`），
+- `src/pipeline.py:661`、`669`、`682` **`pipeline_details` 文案与实际模型仍不完全一致**：分别写 `llm = GPT-4o-mini` /
+  `llm = GPT-4o` / `llm = qwen-plus`；`answering_model` 在 670、683 都是 `"qwen-plus"`（默认值 75 也是 `qwen-plus`），
   所以 `max_config` 前后一致，但 `pdr` 的 details 仍写 GPT-4o、`base` 的 details 写 GPT-4o-mini 而模型实际是 `qwen-plus`
   → 这两个字符串只会被写进答案文件（568）当作说明，内容不可靠。
 - `src/pipeline.py:435–441` **旧 BM25 标记不会被清除**：只有 `use_bm25=True` 时 `stage_updates` 才含 `"bm25": True`；
@@ -531,9 +534,9 @@ pdf_reports/*.pdf ──(241–245)───────────────
   与 537–539 的「补建不写状态」是两个方向的偏差；不过跳过判断已不看这些标记（408–414），影响限于状态文件可读性。
 - `src/pipeline.py:236` **元数据段指纹静默缺失**：`if self.paths.subset_path.exists()` 为假时直接跳过 `subset.csv` 的字节，
   所以 `subset.csv` 缺失（或 105–113 的转换失败）期间的任何元数据修正都不会改变指纹、不会触发重建。
-- `src/pipeline.py:627` 遗留标注注释 `## 这里`（位于 `max_config` 定义之前），无任何作用，属清理遗漏。
-- `src/cli.py:126` **`--model` 不落盘**：`dataclasses.replace` 只生成当次运行的副本，`configs[...]` 单例与
-  `answers*.json` 里的 `pipeline_details` 都不会反映新模型，事后无法从答案文件判断用了哪个模型（只有 CLI 回显 133–134 行）。
+- `src/pipeline.py:674` 遗留标注注释 `## 这里`（位于 `max_config` 定义之前），无任何作用，属清理遗漏。
+- `src/cli.py:129` **`--model` 不落盘**：`dataclasses.replace` 只生成当次运行的副本，`configs[...]` 单例与
+  `answers*.json` 里的 `pipeline_details` 都不会反映新模型，事后无法从答案文件判断用了哪个模型（只有 CLI 回显 136–137 行）。
 
 ### 6.1 对话知识 / build-bm25（2026-11-30 新增）
 
@@ -541,13 +544,13 @@ pdf_reports/*.pdf ──(241–245)───────────────
   `--dialogue-knowledge` 才会 `replace` 成 `True`。即便打开，`DialogueKnowledgeStore` 在文件不存在时也只打印
   「未找到历史知识库 …，跳过知识注入」并返回空（`src/knowledge/distillation.py:229–242`），问答照常继续——
   日志里看不到 `[对话知识] 注入历史知识 N 字符` 就说明既没知识文件、也没命中。
-- **注入发生在每个 `get_answer_for_company` 调用内**（`src/qa/processor.py:176–181`）：比较题会先给
-  每家公司生成子问题并各自调用它（`518–522`），因此分答同样带知识块；但最终的比较汇总调用（`551–556`）
+- **注入发生在每个 `get_answer_for_company` 调用内**（`src/qa/processor.py:184–186`）：比较题会先给
+  每家公司生成子问题并各自调用它（`519–536`），因此分答同样带知识块；但最终的比较汇总调用（`557–562`）
   只接收各公司答案 dict，**不再**额外注入。
 - **知识库目录按 `serialized` 后缀隔离、不按 `config_suffix`**：`knowledge_path` 挂在 `databases_path` 下（54–56），
   所以 `ser_tab` 建的 `databases_ser_tab/knowledge/` 与问答默认配置读的 `databases/knowledge/` 不是同一份；
   `distill-dialogue` / `health-check` 用 `Pipeline(root_path)` 默认 `serialized=False`，跨预设运行时要人工对齐。
-- **`build-bm25` 只补 BM25、且不写状态**：它调用 `_build_databases(only=['bm25_dbs'])`（`src/cli.py:199`），
+- **`build-bm25` 只补 BM25、且不写状态**：它调用 `_build_databases(only=['bm25_dbs'])`（`src/cli.py:202`），
   只走 493–495 的 bm25 分支，**前提是 `chunked_reports/` 已存在**（`create_bm25_db` 直接读分块产物）；
   单独在新目录跑 `build-bm25` 会建出空库或报错。建完同样不调用 `_update_state`，`.pipeline_state.json` 的
   `bm25` 标记不会变真。`--doc2query` 只决定是否额外产出 `{公司}_aug.pkl`（`use_generated_questions`，495），
@@ -562,7 +565,7 @@ pdf_reports/*.pdf ──(241–245)───────────────
 
 ```python
 from pathlib import Path
-from src.pipeline import Pipeline, RunConfig, max_config, preprocess_configs
+from pipeline import Pipeline, RunConfig, max_config, preprocess_configs
 
 root = Path("data/stock_data")
 
@@ -588,20 +591,20 @@ pipe.process_questions()
 CLI（推荐入口，命令与选项见 `main.py`）：
 
 ```bash
-python main.py download-models                          # 预热 Docling 模型（src/cli.py:22–26）
-python main.py parse-pdfs                               # MinerU 解析（默认，src/cli.py:28–41）
+python main.py download-models                          # 预热 Docling 模型（src/cli.py:25–29）
+python main.py parse-pdfs                               # MinerU 解析（默认，src/cli.py:31–44）
 python main.py parse-pdfs --parser docling              # 回退到本地 Docling 解析
 python main.py parse-pdfs --sequential --force          # Docling 顺序 + 强制重解析
-python main.py serialize-tables --max-workers 10        # 回写 tables[].serialized（src/cli.py:43–51）
-python main.py export-markdown "【财报】xxx.pdf"          # MinerU 单文件旁路 → 03_reports_markdown（src/cli.py:53–69）
-python main.py process_reports --config no_ser_tab      # ② 建库（src/cli.py:100–113）
-python main.py process_questions --config max           # ③ 问答（src/cli.py:115–135）
-python main.py process_questions --config max --force   # 强制重建数据库（src/cli.py:118）
-python main.py process_questions --config max --model qwen-plus   # 覆盖 answering_model（src/cli.py:117、126）
-python main.py process_questions --config max --dialogue-knowledge # 注入历史对话知识（src/cli.py:120、129–130）
-python main.py build-bm25 --config max                  # 只重建 BM25，不动分块/向量库（src/cli.py:190–199）
-python main.py distill-dialogue                         # answers → databases/knowledge/dialogue_knowledge.json（src/cli.py:138–157）
-python main.py health-check                             # 健康报告 → databases/knowledge/health_reports/（src/cli.py:160–187）
+python main.py serialize-tables --max-workers 10        # 回写 tables[].serialized（src/cli.py:46–54）
+python main.py export-markdown "【财报】xxx.pdf"          # MinerU 单文件旁路 → 03_reports_markdown（src/cli.py:56–73）
+python main.py process_reports --config no_ser_tab      # ② 建库（src/cli.py:103–116）
+python main.py process_questions --config max           # ③ 问答（src/cli.py:118–138）
+python main.py process_questions --config max --force   # 强制重建数据库（src/cli.py:121）
+python main.py process_questions --config max --model qwen-plus   # 覆盖 answering_model（src/cli.py:120、128–129）
+python main.py process_questions --config max --dialogue-knowledge # 注入历史对话知识（src/cli.py:123、132–133）
+python main.py build-bm25 --config max                  # 只重建 BM25，不动分块/向量库（src/cli.py:193–202）
+python main.py distill-dialogue                         # answers → databases/knowledge/dialogue_knowledge.json（src/cli.py:141–160）
+python main.py health-check                             # 健康报告 → databases/knowledge/health_reports/（src/cli.py:163–190）
 ```
 
 实测（2026-11-30，`max_config`，MinerU 产物）：
@@ -613,9 +616,9 @@ python main.py health-check                             # 健康报告 → datab
   「步骤2：创建向量数据库...」「步骤3：创建 BM25 数据库...」。
 
 Web UI：`app_streamlit.py` 在页面加载时构造 `Pipeline`，点击「生成答案」调用
-`pipeline.answer_single_question(question, kind="string")`（`app_streamlit.py:32`），读取返回 dict 的
+`pipeline.answer_single_question(question, kind="string")`（`app_streamlit.py:181`），读取返回 dict 的
 `step_by_step_analysis` / `reasoning_summary` / `relevant_lines` / `relevant_pages` / `final_answer`。
 
-也可直接运行本文件（`if __name__ == "__main__"`，650–667）：以 `max_config` 连跑
-`parse_pdf_reports()`(659) → `process_parsed_reports()`(662) → `process_questions()`(665)；
+也可直接运行本文件（`if __name__ == "__main__"`，697–714）：以 `max_config` 连跑
+`parse_pdf_reports()`(706) → `process_parsed_reports()`(709) → `process_questions()`(712)；
 MinerU 模式下 ① 已把 `markdown` 置真，② 只会真正执行分块/建库，输入未变时整段跳过。

@@ -49,7 +49,7 @@ data/stock_data/databases/chunked_reports/*.json
 
 ### 2.1 路径常量 — `:23–32`
 
-`Path(__file__).resolve().parents[3]`：`dataset.py` 在 `src/evaluation/` 下，`parents[0..3]` 依次是 `evaluation` / `ragcy` / `src` / 仓库根，所以两个默认目录都锚在仓库根，**与当前工作目录无关**。`DEFAULT_EVAL_DIR` 同时被 CLI 用来找「最新一份评测集」（`src/cli.py:376`）。
+`Path(__file__).resolve().parents[2]`：`dataset.py` 在 `src/evaluation/` 下，`parents[0..2]` 依次是 `evaluation` / `src` / 仓库根，所以两个默认目录都锚在仓库根，**与当前工作目录无关**（扁平布局没有 `ragcy` 这一层）。`DEFAULT_EVAL_DIR` 同时被 CLI 用来找「最新一份评测集」（`src/cli.py:509`）。
 
 ### 2.2 `build_eval_set(reports_dir=None, sample=150, seed=42, per_chunk=2, min_chars=8, max_chars=80, company=None)` — `:39`
 
@@ -125,14 +125,14 @@ items[0] = {
 
 ## 4. 依赖与配置
 
-只用标准库 `json` / `random` / `re` / `pathlib`，无第三方依赖、无 API key、无环境变量。可调参数全部经 `build_eval_set` 入参，CLI 只暴露三个（`src/cli.py:349–351`）：`--sample`（默认 150）、`--seed`（42）、`--per-chunk`（2）；`min_chars` / `max_chars` / `company` 只能从 Python 调用。
+只用标准库 `json` / `random` / `re` / `pathlib`，无第三方依赖、无 API key、无环境变量。可调参数全部经 `build_eval_set` 入参，CLI 只暴露三个（`src/cli.py:482–484`）：`--sample`（默认 150）、`--seed`（42）、`--per-chunk`（2）；`min_chars` / `max_chars` / `company` 只能从 Python 调用。
 
 ## 5. 调用关系
 
 | 调用方 | 位置 | 说明 |
 |---|---|---|
-| CLI `eval build` | `src/cli.py:354` / `:356` / `:357` | import → `build_eval_set(...)` → `save_eval_set(items)` 并 echo 路径 |
-| CLI `eval run` | `src/cli.py:371` | 用 `DEFAULT_EVAL_DIR` 找最新 `eval_set_*.json` |
+| CLI `eval build` | `src/cli.py:487` / `:489` / `:490` | import → `build_eval_set(...)` → `save_eval_set(items)` 并 echo 路径 |
+| CLI `eval run` | `src/cli.py:509` | 用 `DEFAULT_EVAL_DIR` 找最新 `eval_set_*.json` |
 | 包导出 | `src/evaluation/__init__.py:10` | 导出 `build_eval_set` / `save_eval_set` / `load_eval_set` |
 
 **不被 Pipeline 调用**：评测集是离线实验产物，不参与主链路增量判定。

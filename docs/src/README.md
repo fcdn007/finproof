@@ -2,7 +2,7 @@
 
 > 面向：第一次接触本仓库、或要改动 `src/` 下某个模块的开发者。
 > 覆盖：`src/` 下全部 31 个功能模块（另有 12 个 `__init__.py`），共 43 个 Python 文件 / 10872 行，每个模块一份独立分析文档（32 份，含 `__init__.md`）+ 1 份索引（本文件），共 33 份。
-> 最后更新：2026-11-30（新增 `memory/skill.py` 方法库：会话结束后把历史提炼成 `SKILL.md`（具体数值改写成占位符），agent 通过 `read_skill` 复用；此前记忆升级为带原文编号的摘要、新增三层混合智能体、取消 `src/ragcy/` 中间层）
+> 最后更新：2026-11-30（全量复核：按当前源码逐份校对符号表与行号；新增 `memory/skill.py` 与 `agent/` / `evaluation/` / `memory/` 文档）
 
 本目录是「一个脚本一个 md」的产物：每份文档只讲一个模块，骨架统一为
 **§0 一句话定位（含 ASCII 数据流图）→ §1 模块职责 → §2 关键类与函数详解 → §3 数据流 → §4 依赖与配置 → §5 调用关系 → §6 注意事项 / 坑 → §7 最小使用示例**。
@@ -13,60 +13,54 @@
 | 模块 | 行数 | 一句话定位 | 文档 |
 |---|---|---|---|
 | `src/__init__.py` | 0 | 包标记，使 `from xxx import yyy` 成立 | [__init__.md](__init__.md) |
-| `src/cli.py` | 578 | Click 命令层：16 个顶层命令 + `kb-version` 3 子命令 + `eval` 2 子命令 + `memory` 2 子命令 + `skill` 3 子命令，只做参数解析与配置覆写 | [cli.md](cli.md) |
-| `src/pipeline.py` | 688 | 总编排：`PipelineConfig` 路径派生 + 增量状态机 + 各阶段方法 | [pipeline.md](pipeline.md) |
-| `src/parsing/docling_parser.py` | 559 | 解析路径 A：Docling 本地解析 PDF → 结构化 JSON | [pdf_parsing.md](parsing/docling_parser.md) |
-| `src/parsing/mineru_parser.py` | 385 | 解析路径 B：MinerU 云端解析（本地 PDF 直传，无 OSS） | [pdf_mineru.md](parsing/mineru_parser.md) |
-| `src/parsing/parsed_merger.py` | 435 | 把 `01_parsed_reports/*.json` 规整成 markdown | [parsed_reports_merging.md](parsing/parsed_merger.md) |
-| `src/tables/serializer.py` | 338 | 用 `gpt-4o-mini` 把表格序列化为自然语言 | [tables_serialization.md](tables/serializer.md) |
-| `src/chunking/splitter.py` | 252 | 把 markdown 切成带页号的 chunk（tiktoken 计数） | [text_splitter.md](chunking/splitter.md) |
-| `src/indexing/tokenization.py` | 36 | BM25 中文友好分词（CJK 重叠二元组），索引/查询共用 | [tokenization.md](indexing/tokenization.md) |
-| `src/llm/client.py` | 123 | 公共底座：dashscope `chat()` 封装 + `extract_json_object()` JSON 解析 | [llm_utils.md](llm/client.md) |
-| `src/chunking/doc2query.py` | 191 | 为每个 chunk 生成投资者问题，写回 `generated_questions` 供增强 BM25 索引 | [doc2query.md](chunking/doc2query.md) |
-| `src/indexing/ingestion.py` | 214 | 建公司级两类索引：FAISS 向量库 + BM25 库（content / Doc2Query 增强） | [ingestion.md](indexing/ingestion.md) |
-| `src/retrieval/hybrid.py` | 480 | 三路检索：向量 / BM25（content 或 `_aug`）/ RRF 混合 | [retrieval.md](retrieval/hybrid.md) |
-| `src/retrieval/reranking.py` | 385 | 检索结果重排（LLM 打分 + distance 加权） | [reranking.md](retrieval/reranking.md) |
-| `src/memory/short_term.py` | 325 | 短期记忆：轮次窗口 + token 预算双约束；超限折叠成摘要，摘要带 `msg-NNN` 原文编号可回溯 | [short_term.md](memory/short_term.md) |
-| `src/memory/long_term.py` | 483 | 长期记忆：Elasticsearch / SQLite FTS5 双后端，ES 不可用自动降级 | [long_term.md](memory/long_term.md) |
-| `src/memory/manager.py` | 280 | 记忆编排：短期 + 长期 + 会话持久化，产出注入块与 token 账本 | [manager.md](memory/manager.md) |
-| `src/memory/skill.py` | 264 | 方法库：会话结束后提炼可复用的核对方法，写成 `SKILL.md`（占位符化 + 步骤 3–5 条 + 来源编号） | [skill.md](memory/skill.md) |
-| `src/evaluation/metrics.py` | 105 | 检索指标：Hit@k / MRR / NDCG / Recall，页码级对齐 | [metrics.md](evaluation/metrics.md) |
-| `src/evaluation/dataset.py` | 138 | 评估集构建：从 Doc2Query 问题分层抽样，gold 用 `(sha1, page)` | [dataset.md](evaluation/dataset.md) |
-| `src/evaluation/runner.py` | 196 | 评估执行器：6 种检索配置对比，产出 Markdown + JSON 报告 | [runner.md](evaluation/runner.md) |
-| `src/evaluation/tracing.py` | 78 | 可选 LangSmith 上报（未配置时静默跳过） | [tracing.md](evaluation/tracing.md) |
-| `src/qa/processor.py` | 654 | 问答主循环：检索 → 生成 → 页码校验 → 落盘 | [questions_processing.md](qa/processor.md) |
-| `src/knowledge/health.py` | 321 | 知识库健康度体检：缺失 / 过期 / 冲突三项 + 加权评分 | [health_check.md](knowledge/health.md) |
-| `src/knowledge/distillation.py` | 296 | 对话知识沉淀：历史问答 → 可复用知识 → 回灌 `rag_context` | [dialogue_distillation.md](knowledge/distillation.md) |
-| `src/knowledge/versioning.py` | 468 | 切片版本快照（分块 + 索引）与 A/B 对比（统计 + 检索差异） | [versioning.md](knowledge/versioning.md) |
-| `src/llm/api.py` | 751 | OpenAI 同步 / 异步批量请求封装 | [api_requests.md](llm/api.md) |
-| `src/llm/parallel.py` | 398 | 异步请求并发处理器（限流 / 重试 / 断点续传） | [api_request_parallel_processor.md](llm/parallel.md) |
-| `src/llm/prompts.py` | 508 | 所有 LLM 结构化输出 Schema 与提示词模板 | [prompts.md](llm/prompts.md) |
-| `src/agent/tools.py` | 255 | Agent 工具集：检索 / 问答 / 对比 / 元信息 / 记忆召回 / 体检，包装成 function-calling schema | [tools.md](agent/tools.md) |
-| `src/agent/planner.py` | 199 | 反应式 ReAct 规划循环：DashScope 兼容模式 function calling，多步取证 + 失败重试 + 记忆注入 | [planner.md](agent/planner.md) |
-| `src/agent/graph.py` | 264 | **三层混合智能体**：协调层路由 + 反应式快答 + 深思熟虑（拆子任务 → 逐个取证 → 汇总报告），LangGraph 编排 | [graph.md](agent/graph.md) |
-
-> 行数为 `wc -l` 口径。末行无换行符的模块：`src/__init__.py`（0 字节）、`src/indexing/ingestion.py`（`wc -l` 报 214，实际 215 行）、`src/qa/processor.py`（报 594，实际 595 行）、`src/llm/parallel.py`（报 398，实际 399 行），详见各自文档。
+| `src/cli.py` | 578 | Click 命令层：16 个顶层命令 + `kb-version` 3 / `eval` 2 / `memory` 2 / `skill` 3 个子命令，只做参数解析与配置覆写 | [cli.md](cli.md) |
+| `src/pipeline.py` | 714 | 总编排：`PipelineConfig` 路径派生 + 数据库检测 + 增量状态机 + 各阶段方法 | [pipeline.md](pipeline.md) |
+| `src/parsing/mineru_parser.py` | 385 | **解析主链路**：MinerU 云端解析（本地 PDF 直传、无 OSS、200 页以上本地拆分、content_list 补页码） | [parsing/mineru_parser.md](parsing/mineru_parser.md) |
+| `src/parsing/docling_parser.py` | 559 | 解析备用通道：Docling 本地解析 PDF → 结构化 JSON（`--parser docling`） | [parsing/docling_parser.md](parsing/docling_parser.md) |
+| `src/parsing/parsed_merger.py` | 435 | 把 `01_parsed_reports/*.json` 规整成 markdown（仅 Docling 通道） | [parsing/parsed_merger.md](parsing/parsed_merger.md) |
+| `src/chunking/splitter.py` | 252 | 按 `# Page N` 页标记切 chunk（tiktoken 计数），并输出整页文本供父页面补全 | [chunking/splitter.md](chunking/splitter.md) |
+| `src/chunking/doc2query.py` | 196 | 为每个 chunk 生成投资者问题，写回 `generated_questions` 供增强 BM25 索引 | [chunking/doc2query.md](chunking/doc2query.md) |
+| `src/tables/serializer.py` | 338 | Docling 通道的表格 LLM 序列化（`gpt-4o-mini` 把表格转自然语言，仅 `--config ser_tab` 用） | [tables/serializer.md](tables/serializer.md) |
+| `src/indexing/ingestion.py` | 214 | 建公司级索引：FAISS 向量库 + BM25 库（content / Doc2Query 增强）+ 合并后的 `company_documents` | [indexing/ingestion.md](indexing/ingestion.md) |
+| `src/indexing/tokenization.py` | 36 | BM25 中文友好分词（CJK 重叠二元组），索引/查询共用 | [indexing/tokenization.md](indexing/tokenization.md) |
+| `src/retrieval/hybrid.py` | 480 | 混合检索：向量 / BM25 双路召回 + 召回放大 + RRF 融合 + 父页面补全 | [retrieval/hybrid.md](retrieval/hybrid.md) |
+| `src/retrieval/reranking.py` | 385 | 检索结果重排：LLM 打分（JSON 解析 + 兜底）+ distance 归一化加权 | [retrieval/reranking.md](retrieval/reranking.md) |
+| `src/qa/processor.py` | 654 | 问答主循环：检索 → 分题型生成 → 页码校验 → 落盘；多轮入口 `answer_conversation` | [qa/processor.md](qa/processor.md) |
+| `src/llm/client.py` | 145 | 公共底座：DashScope `chat()` / `chat_json()` + `extract_json_object()` + 幂等 `ensure_env()` | [llm/client.md](llm/client.md) |
+| `src/llm/api.py` | 751 | OpenAI 同步 / 异步批量请求封装（问答与序列化的底层调用） | [llm/api.md](llm/api.md) |
+| `src/llm/parallel.py` | 398 | 异步请求并发处理器（限流 / 重试 / 断点续传） | [llm/parallel.md](llm/parallel.md) |
+| `src/llm/prompts.py` | 508 | 所有 LLM 结构化输出 Schema 与提示词模板（含五套分题型 Prompt） | [llm/prompts.md](llm/prompts.md) |
+| `src/knowledge/health.py` | 321 | 知识库健康度体检：缺失 / 时效 / 冲突三项 + 加权评分 | [knowledge/health.md](knowledge/health.md) |
+| `src/knowledge/distillation.py` | 296 | 对话知识沉淀：历史问答 → 可复用知识 → 回灌 `rag_context` | [knowledge/distillation.md](knowledge/distillation.md) |
+| `src/knowledge/versioning.py` | 468 | 切片版本快照（分块 + 索引）与 A/B 对比（统计 + 检索差异） | [knowledge/versioning.md](knowledge/versioning.md) |
+| `src/memory/short_term.py` | 325 | 短期记忆：轮次窗口 + token 预算双约束；超限折叠成摘要，摘要带 `msg-NNN` 原文编号可回溯 | [memory/short_term.md](memory/short_term.md) |
+| `src/memory/long_term.py` | 483 | 长期记忆：Elasticsearch / SQLite FTS5 双后端，ES 不可用自动降级 | [memory/long_term.md](memory/long_term.md) |
+| `src/memory/manager.py` | 280 | 记忆编排：短期 + 长期 + 会话持久化，产出注入块与 token 账本 | [memory/manager.md](memory/manager.md) |
+| `src/memory/skill.py` | 264 | 方法库：会话结束后提炼可复用的核对方法，写成 `SKILL.md`（占位符化 + 步骤 3–5 条 + 来源编号） | [memory/skill.md](memory/skill.md) |
+| `src/evaluation/metrics.py` | 105 | 检索指标：Hit@k / MRR / NDCG / Recall，页码级对齐 | [evaluation/metrics.md](evaluation/metrics.md) |
+| `src/evaluation/dataset.py` | 138 | 评估集构建：从 Doc2Query 问题分层抽样，gold 用 `(sha1, page)` | [evaluation/dataset.md](evaluation/dataset.md) |
+| `src/evaluation/runner.py` | 196 | 评估执行器：6 种检索配置对比，产出 Markdown + JSON 报告 | [evaluation/runner.md](evaluation/runner.md) |
+| `src/evaluation/tracing.py` | 78 | 可选 LangSmith 上报（未配置时静默跳过） | [evaluation/tracing.md](evaluation/tracing.md) |
+| `src/agent/tools.py` | 304 | Agent 工具集：7 个知识库工具，包装成 function-calling schema | [agent/tools.md](agent/tools.md) |
+| `src/agent/planner.py` | 208 | 反应式 ReAct 循环：DashScope 兼容模式 function calling，多步取证 + 失败重试 + 记忆与方法清单注入 | [agent/planner.md](agent/planner.md) |
+| `src/agent/graph.py` | 286 | **三层混合智能体**：协调层路由 + 反应式快答 + 深思熟虑（拆子任务 → 逐个取证 → 汇总报告），LangGraph 编排 | [agent/graph.md](agent/graph.md) |
+> 行数为 `wc -l` 口径，与本轮源码逐一对齐（32 份模块合计 10780 行，加 12 个 `__init__.py` 共 10872 行）。文档中所有 `src/xxx.py:行号` 引用均经脚本校验未越界。
 
 ## 建议阅读顺序（按数据流）
 
 ```
-① PDF → JSON      parsing/docling_parser.py（路径 A） ／ parsing/mineru_parser.py（路径 B）
-② JSON → markdown parsing/parsed_merger.py
-③ markdown → 分块  chunking/splitter.py
-④ 表格序列化        tables/serializer.py
-⑤ 问题增强（可选）  chunking/doc2query.py  ←→  llm/client.py（公共底座）
-⑥ 建索引           indexing/ingestion.py  ←→  indexing/tokenization.py
-⑦ 检索             retrieval/hybrid.py  →  retrieval/reranking.py
-⑧ 问答             qa/processor.py  ←→  llm/prompts.py（底层调用经 llm/client.py）
-⑨ 运维 / 增强（可选）knowledge/health.py ／ knowledge/distillation.py ／ knowledge/versioning.py（切片版本 A/B）
-⑨' 多轮对话       memory/short_term.py → memory/long_term.py → memory/manager.py → qa/processor.py 的 answer_conversation →（会话结束）memory/skill.py 提炼方法
-⑨'' 效果评估      evaluation/dataset.py → evaluation/runner.py → evaluation/metrics.py（可选 evaluation/tracing.py 上报 LangSmith）
-⑪ Agent 模式      agent/tools.py（工具集）→ agent/planner.py（反应式循环）→ agent/graph.py（三层编排）← pipeline.ask_agent(mode=) ← app_streamlit.py / cli.py 的 agent --mode 命令
-⑩ 底层网络         llm/api.py  ／  llm/parallel.py
-⑪ 全部串起来       pipeline.py（路径派生 + 增量状态机）→ cli.py 的 16 个顶层命令 + kb-version / eval / memory / skill 各子命令
+① PDF → Markdown   parsing/mineru_parser.py（默认；Docling 备用）
+② markdown → 分块  chunking/splitter.py
+③ 问题增强（可选）  chunking/doc2query.py  ←→  llm/client.py（公共底座）
+④ 建索引           indexing/ingestion.py  ←→  indexing/tokenization.py
+⑤ 检索             retrieval/hybrid.py  →  retrieval/reranking.py
+⑥ 问答             qa/processor.py  ←→  llm/prompts.py
+⑦ 运维与增强       knowledge/health.py ／ distillation.py ／ versioning.py
+⑧ 多轮与记忆       memory/short_term.py → long_term.py → manager.py → skill.py
+⑨ 效果评估         evaluation/dataset.py → runner.py → metrics.py（可选 tracing.py）
+⑩ Agent 模式       agent/tools.py → agent/planner.py → agent/graph.py ← pipeline.ask_agent(mode=)
+⑪ 底层与编排       llm/api.py ／ llm/parallel.py ／ tables/serializer.py ／ pipeline.py ／ cli.py
 ```
-
-只想改一处时，先读 `pipeline.py` 找到该阶段入口（`run` / `process_parsed_reports` / `process_questions`），再读对应模块文档的 §2 与 §6。
 
 ## 跨模块交叉验证过的重点问题
 
@@ -96,7 +90,7 @@
 
 | 位置 | 问题 |
 |---|---|
-| `src/tables/serializer.py:206` | `zip(table_indices, results)` 在 `results` 变短（`src/llm/api.py:628–630` 解析失败会 `continue`）时静默截断，末尾若干表格的 `serialized` 永不写入 |
+| `src/tables/serializer.py:206` | `zip(table_indices, results)` 在 `results` 变短（`src/llm/api.py:627` 解析失败会 `continue`）时静默截断，末尾若干表格的 `serialized` 永不写入 |
 | `src/tables/serializer.py:246–247` | 直接以 `'w'` 覆盖 `01_parsed_reports/*.json`：无备份、无幂等保护 → 中断留下半截 JSON，重复运行重复计费 |
 | `src/tables/serializer.py:66–70`、`src/tables/serializer.py:87–88` | `current_table_position` 为 `-1` 时 `context_before = page_content[0:-1]`，整页被塞进提示词 |
 
@@ -117,9 +111,9 @@
 | `src/indexing/ingestion.py:133` | `model="text-embedding-v1"` 参数从未被使用，实际写死 `src/indexing/ingestion.py:158` 的枚举 → 换模型无效 |
 | `src/indexing/ingestion.py:181` | 注释称「内积（余弦距离）」，但 `faiss.IndexFlatIP` 未做 L2 归一化 |
 | `src/indexing/ingestion.py:114–120` + `src/retrieval/hybrid.py:66–68` | **BM25 有 content / augmented 两套索引**（`{公司}.pkl` 与 `{公司}_aug.pkl`）：使用 `--doc2query` 时必须先跑 `doc2query` 命令再跑 `build-bm25 --doc2query`，否则会因为找不到 `_aug.pkl` 报错（读侧只 warning 后跳过，最终表现为 `No relevant context found`） |
-| `src/pipeline.py:393–395` | 补建 BM25 后不调 `_update_state`，`stages` 里永远没有 `bm25` 键；而 `src/pipeline.py:344` 凭该键判新鲜 → `process_reports --config max` 每次都重建 BM25 |
+| `src/pipeline.py:438` | 补建 BM25 后不调 `_update_state`，`stages` 里永远没有 `bm25` 键；而 `src/pipeline.py:344` 凭该键判新鲜 → `process_reports --config max` 每次都重建 BM25 |
 | `src/pipeline.py:71` | 默认参数 `run_config=RunConfig()` 在导入期求值，被所有未显式传参的实例**共享**（配合 `src/pipeline.py:458/461/478/491` 的模块级单例预设，原地修改会串味） |
-| `src/pipeline.py:161` vs `src/parsing/parsed_merger.py:433` | 两个产出方写同一目录 `03_reports_markdown`，但命名规则不同（`{pdf_stem}.md` vs `{sha1_name}.md`），且前者不更新状态 |
+| `src/pipeline.py:171` vs `src/parsing/parsed_merger.py:433` | 两个产出方写同一目录 `03_reports_markdown`，但命名规则不同（`{pdf_stem}.md` vs `{sha1_name}.md`），且前者不更新状态 |
 
 ### F. 问答层的并发与计数
 
@@ -128,27 +122,27 @@
 | `src/qa/processor.py:176`／`:541` 写、`:235` 读 | `self.response_data` 是跨线程共享的单槽 → `parallel_requests > 1` 时 `answer_details[i].response_data` 会串入别题的原始响应 |
 | `src/qa/processor.py:505` | `process_comparative_question` 的 `schema` 形参被忽略，子问题硬编码 `schema="number"` |
 | `src/qa/processor.py:113–123` | LLM 返回空引用时凭空补足 `min_pages=2` 页，与 `src/llm/prompts.py:364`「比较题要求空列表」冲突 |
-| `src/qa/processor.py:249–251` | `total_questions == 0` 时 `print_stats=True` 触发 `ZeroDivisionError` |
-| `src/qa/processor.py:456–458` + `src/pipeline.py:423` | `submission_file=False` 时不生成提交文件，`Pipeline` 仍打印 "Answers saved to ..." |
+| `src/qa/processor.py:265–274` | `total_questions == 0` 时 `print_stats=True` 触发 `ZeroDivisionError` |
+| `src/qa/processor.py:456–458` + `src/pipeline.py:570` | `submission_file=False` 时不生成提交文件，`Pipeline` 仍打印 "Answers saved to ..." |
 
 ### G. MinerU 客户端（`src/parsing/mineru_parser.py`，本轮刚去 OSS 重写）
 
 | 位置 | 问题 |
 |---|---|
-| `src/parsing/mineru_parser.py:32` vs `:216` | 注释写「≤600 页 / ≤200MB」，但只校验页数，无文件大小校验 |
-| `src/parsing/mineru_parser.py:222–223` | `shutil.rmtree(tmp_dir)` 假定 `tmp_dir` 非 `None`；仅因 `:220` 未拆分时 `upload_paths=[pdf_path]` 才不炸，把 `MAX_FILES_PER_BATCH` 调小即 `TypeError` |
-| `src/parsing/mineru_parser.py:149` | 完成判定用 `len(done) >= expected_count`，而非「本批 `data_id` 全部 done」 |
-| `src/parsing/mineru_parser.py:197–199` | 归位回退是**全量替换**而非填补空缺，MinerU 改名即静默丢片 |
-| `src/parsing/mineru_parser.py:237–238` | 只校验 `full_zip_url` 非空，**不校验 `state`** |
-| `src/parsing/mineru_parser.py:172–173` | `extractall` 无 zip-slip 防护 |
-| `src/parsing/mineru_parser.py:29` | `api_key` 在模块导入时求值，key 轮换不生效；`src/parsing/mineru_parser.py:46` 的 `MINERU_OUTPUT_DIR` 硬编码，不跟随 `PipelineConfig.root_path` |
+| `src/parsing/mineru_parser.py:34` vs `:333` | 注释写「≤ 200 页」（曾误标 600，已修正），但仍**只校验页数、不校验文件大小**（官方限制 200MB） |
+| `src/parsing/mineru_parser.py:340` | `shutil.rmtree(tmp_dir)` 假定 `tmp_dir` 非 `None`；仅因 `:333` 未拆分时 `upload_paths=[pdf_path]` 才不炸，把 `MAX_FILES_PER_BATCH` 调小即 `TypeError` |
+| `src/parsing/mineru_parser.py:191` | 完成判定用 `len(done) >= expected_count`，而非「本批 `data_id` 全部 done」 |
+| `src/parsing/mineru_parser.py:239–241` | 归位回退是**全量替换**而非填补空缺，MinerU 改名即静默丢片 |
+| `src/parsing/mineru_parser.py:354` | 只校验 `full_zip_url` 非空，**不校验 `state`** |
+| `src/parsing/mineru_parser.py:215` | `extractall` 无 zip-slip 防护 |
+| `src/parsing/mineru_parser.py:31` | `api_key` 在模块导入时求值，key 轮换不生效；`src/parsing/mineru_parser.py:51` 的 `MINERU_OUTPUT_DIR` 硬编码，不跟随 `PipelineConfig.root_path` |
 
 ### H. 死代码与死参数（清理收益，非缺陷）
 
 - `src/retrieval/reranking.py:10–35`：`JinaReranker` 全仓零调用点（唯一导入点是 `src/retrieval/hybrid.py:13` 的 `LLMReranker`）；删除可一并去掉 `requests` 依赖与 `JINA_API_KEY`。
 - `src/retrieval/hybrid.py:250`：`VectorRetriever.get_strings_cosine_similarity` 无调用点。
 - `src/tables/serializer.py:151`（`serialize_tables`，与 `src/pipeline.py:199` 的同类同名方法无关）与 `:108`（`_send_serialization_request`）无调用点；`:35/:37` 的 `preserve_temp_files` 为死参数；`:132–134` 的 token 统计为死代码。
-- `src/pipeline.py:57`：`RunConfig.use_vector_dbs` 只有定义行，无任何读取点。
+- `src/pipeline.py:63`：`RunConfig.use_vector_dbs` 只有定义行，无任何读取点。
 - `src/retrieval/hybrid.py:14/15/3`：`hashlib`、`pandas`、`Union` 未使用；`src/indexing/ingestion.py:7/9/10`：`hashlib`、`load_dotenv`、`OpenAI` 未使用。
 - `src/chunking/splitter.py`：`include_serialized_tables` 参数在当前源码中**已无痕迹**（全仓 grep 零命中，仅残留于 [`../pipeline_analysis_report.md`](../pipeline_analysis_report.md) 第 206 行）。
 - `src/__init__.py` 为 0 字节，`src/qa/processor.py:53` 的 `detail_counter` 定义后无读取点。
@@ -158,7 +152,7 @@
 | 位置 | 问题 |
 |---|---|
 | `src/knowledge/versioning.py:66` | 内容重叠用字符 3-gram Jaccard——**不能换回「分块文本 sha1 集合」**：不同 `chunk_size` 切出的块文本永不相等，早期版本因此恒报 0.00% |
-| `src/knowledge/versioning.py:117–120` | `chunk_overlap >= chunk_size` 会让 `TextSplitter.split_markdown_file` 的步长变 0 而**死循环**，已在入口用 `ValueError` 挡住 |
+| `src/knowledge/versioning.py:120–121` | `chunk_overlap >= chunk_size` 会让 `TextSplitter.split_markdown_file` 的步长变 0 而**死循环**，已在入口用 `ValueError` 挡住 |
 | `src/knowledge/versioning.py:218` | `company_documents` 必须先于 BM25 构建：`BM25Retriever` 的索引条目数要与合并后 chunk 数严格相等，否则 `src/retrieval/hybrid.py:73` 抛 `RuntimeError` |
 | `src/knowledge/versioning.py:324` | 只报「重叠度 / Top-1 同页率 / 上下文长度」，**不报准确率**——`questions.json` 无 gold chunk 标注 |
 | 版本目录 | 整体位于 `data/stock_data/databases/versions/`，被 `.gitignore` 忽略；每个版本约 5 MB，长期实验需手动清理 |

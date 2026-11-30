@@ -1,7 +1,7 @@
 # pipeline.py 分析报告 · 快速上手指南
 
 > 面向：需要快速理解本项目「PDF 年报 → RAG 问答」流水线、并能动手运行/修改的开发者。
-> 覆盖：`src/pipeline.py`（主调度器，**713 行**）及其调用的上下游模块、CLI、配置、数据流、密钥依赖，以及 review 发现的缺陷与当前修复状态（见 §6）。
+> 覆盖：`src/pipeline.py`（主调度器，**714 行**）及其调用的上下游模块、CLI、配置、数据流、密钥依赖，以及 review 发现的缺陷与当前修复状态（见 §6）。
 > 最后更新：2026-11-30，新增**方法库（Skill）**：会话结束后把历史提炼成可复用的 `SKILL.md`（具体数值改写为占位符，步骤 3–5 条），agent 通过 `read_skill` 复用，见 §6.29；记忆升级为**带原文编号的摘要**（参考 `reference/Agent记忆怎样形成/05_summary_with_sources.py`：摘要只当索引、`msg-NNN` 可回溯归档原文，见 §6.28）；此前已完成三层混合智能体（§6.26 / §6.27）、目录重构、切片版本 A/B 对比、分级记忆与自动化评估。
 
 ---
@@ -15,9 +15,10 @@
 
 ```
 PDF 年报
-  └─① 解析成文本 ──┬─ 路径A Docling 本地解析 → debug_data/01_parsed_reports/*.json
-                   │      └─ export_parsed_reports_to_markdown() → 03_reports_markdown/*.md ✅
-                   └─ 路径B MinerU 云端解析（本地 PDF 直传）→ debug_data/03_reports_markdown/*.md
+  └─① 解析成文本 ──┬─ 路径A MinerU 云端解析（**默认**；本地 PDF 直传，官方上限 200 页，超限本地拆分）
+                   │      → debug_data/03_reports_markdown/*.md（含 `# Page N` 页码标记）
+                   └─ 路径B Docling 本地解析（`--parser docling`）
+                          → 01_parsed_reports/*.json → export_parsed_reports_to_markdown()
   └─② 文本分块     → databases/chunked_reports/*.json（按报告，metainfo 带 sha1/company_name）
   └─③ 建库（按公司合并）→ vector_dbs/{公司}.faiss + company_documents/{公司}.json + bm25_dbs/{公司}.pkl
   └─④ 检索 + LLM   → answers*.json（向量 + BM25 混合 RRF + LLM 重排，引用带来源 sha1）
@@ -189,13 +190,13 @@ parse_pdf_reports → PDFParser(docling) → 01_parsed_reports/*.json
 | `parse-pdfs` | `pipeline.parse_pdf_reports(parallel, chunk_size, max_workers, force)` | ✅ 支持 `--parallel/--sequential`、`--chunk-size`、`--max-workers`、`--force`、`--parser [mineru\|docling]`（默认 `mineru`） |
 | `serialize-tables` | `pipeline.serialize_tables(max_workers)` | ✅ 调 `TableSerializer.process_directory_parallel`。会调 `gpt-4o-mini`，需 `OPENAI_API_KEY` |
 | `export-markdown` | `pipeline.export_reports_to_markdown(PDF)` | ✅ 新增。走 MinerU 上传链接流程解析**本地** PDF；`python main.py export-markdown [PDF]`，省略参数则遍历 `pdf_reports/` 下全部 PDF。会消耗 MinerU 配额 |
-| `doc2query` | `src.doc2query.augment_reports_dir(...)` | ✅ 新增。为 `chunked_reports/*.json` 的每个 chunk 生成问题并写回 `generated_questions`（已生成则跳过，断点续跑）；`--force`、`--file`、`--max-chunks`、`--num-questions`、`--chunks-per-call`、`--model` |
+| `doc2query` | `chunking.doc2query.augment_reports_dir(...)` | ✅ 新增。为 `chunked_reports/*.json` 的每个 chunk 生成问题并写回 `generated_questions`（已生成则跳过，断点续跑）；`--force`、`--file`、`--max-chunks`、`--num-questions`、`--chunks-per-call`、`--model` |
 | `process-reports` | `pipeline.process_parsed_reports(force)` | ✅ 路径 A 桥 + 分块 + 建向量库；`--config {ser_tab,no_ser_tab}`、`--force`、`--doc2query`（同时建 `{公司}_aug.pkl` 增强索引） |
 | `build-bm25` | `pipeline._build_databases(only=['bm25_dbs'])` | ✅ 新增。只重建 BM25（不动分块与向量库）；`--doc2query` 用「原文+问题」建增强索引，`--config {ser_tab,no_ser_tab}` |
 | `process-questions` | `pipeline.process_questions()` | ✅ `--config {base,pdr,max}`（依赖向量库已建好；BM25 缺失会自动补建）、`--doc2query`（用增强索引）、`--dialogue-knowledge`（注入历史知识）、`--force` |
-| `distill-dialogue` | `src.dialogue_distillation.distill_answers(...)` | ✅ 新增。从 `answers_*.json` 抽取并合并知识，写 `knowledge/dialogue_knowledge.json/.md`；`--max-turns`、`--model`、`--answers-dir` |
+| `distill-dialogue` | `knowledge.distillation.distill_answers(...)` | ✅ 新增。从 `answers_*.json` 抽取并合并知识，写 `knowledge/dialogue_knowledge.json/.md`；`--max-turns`、`--model`、`--answers-dir` |
 | `health-check` | `KnowledgeBaseHealthChecker.generate_health_report` + `write_report` | ✅ 新增。缺失 / 时效-口径 / 冲突三项体检 + 加权评分，报告写 `knowledge/health_reports/`；`--company`、`--max-chunks`、`--chunks-per-call`、`--model` |
-| `kb-version create/list/compare` | `src.versioning.ChunkVersionManager`（不进 Pipeline） | ✅ 新增。切片版本管理：`create <id> --chunk-size/--chunk-overlap [--build-vector]` 生成快照；`list` 列出；`compare <A> <B> [--top-k] [--company] [--mode bm25\|hybrid] [--skip-retrieval]` 输出统计 + 检索差异报告到 `databases/versions/comparisons/` |
+| `kb-version create/list/compare` | `knowledge.versioning.ChunkVersionManager`（不进 Pipeline） | ✅ 新增。切片版本管理：`create <id> --chunk-size/--chunk-overlap [--build-vector]` 生成快照；`list` 列出；`compare <A> <B> [--top-k] [--company] [--mode bm25\|hybrid] [--skip-retrieval]` 输出统计 + 检索差异报告到 `databases/versions/comparisons/` |
 | `chat` | `Pipeline.answer_conversation` + `MemoryManager` | ✅ 新增。多轮对话（分级记忆）：`--session/--company/--kind/--max-turns/--max-tokens/--long-term-k/--memory-backend [auto\|es\|sqlite]/--no-summary`，交互式 REPL，每轮打印「窗口 / 折叠 / 注入 token（朴素全量约 N）」与引用 |
 | `eval build` | `evaluation.dataset.build_eval_set` | ✅ 新增。从 Doc2Query 问题分层抽样构建评估集（`--sample/--seed/--per-chunk/--company`），gold 为来源页 `(sha1, page)` |
 | `memory show/msg` | `MemoryManager.session` / `get_message` | ✅ 新增。`memory show <session> [--backend] [--full]` 打印摘要、摘要覆盖的原文编号与窗口内外消息；`memory msg <session> msg-002` 按编号回溯一条原文 |
@@ -203,7 +204,7 @@ parse_pdf_reports → PDFParser(docling) → 01_parsed_reports/*.json
 | `skill distill/list/show` | `memory.skill.distill_skill` / `list_skills` / `load_skill` | ✅ 新增。`skill distill <session> [--name] [--model] [--backend] [--force]` 把会话归档提炼成 `SKILL.md`；`skill list` 列出；`skill show <name>` 打印步骤与来源编号 |
 | `eval run` | `evaluation.runner.EvalRunner` | ✅ 新增。多配置对比 Hit@k / MRR / NDCG / Recall（`--config` 可重复、`--top-k`、`--with-rerank`、`--langsmith`），报告落 `data/stock_data/evaluation/reports/` |
 
-> 所有命令的数据根目录已从 `Path.cwd()` 改为 `here()/"data"/"stock_data"`（`src/cli.py:10` `_data_root()`），修复了从项目根目录运行时找不到 `subset.csv` 的问题。
+> 所有命令的数据根目录已从 `Path.cwd()` 改为 `here()/"data"/"stock_data"`（`src/cli.py:12` `_data_root()`），修复了从项目根目录运行时找不到 `subset.csv` 的问题。
 
 > 命令名是**连字符**（click 自动把 `parse_pdfs` 转成 `parse-pdfs`），写成下划线会报 `No such command`。
 
@@ -239,8 +240,8 @@ parse_pdf_reports → PDFParser(docling) → 01_parsed_reports/*.json
 修复：补上顺序解析分支（`src/pipeline.py:284-294`），用 `PDFParser.parse_and_export` 逐份解析。
 
 ### 6.8 ✅（本次发现并修复）CLI `process-questions --config` 列出 9 个选项但只有 3 个存在
-原状：`src/cli.py:102` 的 `click.Choice` 列出 `base/pdr/max/max_no_ser_tab/max_nst_o3m/max_st_o3m/ibm_llama70b/ibm_llama8b/gemini_thinking`，但 `configs` 字典只有 `base/pdr/max`，选后 6 个会直接 `KeyError`。
-修复：`src/cli.py:102` 收敛为 `['base','pdr','max']`。
+原状：`src/cli.py:119` 的 `click.Choice` 列出 `base/pdr/max/max_no_ser_tab/max_nst_o3m/max_st_o3m/ibm_llama70b/ibm_llama8b/gemini_thinking`，但 `configs` 字典只有 `base/pdr/max`，选后 6 个会直接 `KeyError`。
+修复：`src/cli.py:119` 收敛为 `['base','pdr','max']`。
 
 ### 6.9 ✅（本次发现并修复）CLI 流程无法构建 BM25
 原状：`process-reports` 只暴露 `ser_tab/no_ser_tab`（两者 `use_bm25_db=False`），而 `process-questions --config max` 需要 BM25，按文档顺序跑会「静默缺少 BM25」。
@@ -270,7 +271,7 @@ parse_pdf_reports → PDFParser(docling) → 01_parsed_reports/*.json
 修复：新增 `LLMReranker._dashscope_chat()`，按 `status_code` 分流——200 才取 choices；429/5xx 指数退避重试 4 次；其余直接抛带 `code`/`message` 的 RuntimeError。单块与多块两条路径都改为调它。
 
 ### 6.13 ✅（已解决：默认模型改为 qwen-plus）原 qwen-turbo 被限流
-`qwen-turbo` 持续返回 `Throttling.RateQuota`（间隔 75s 再试仍 429），而同一 key 的 `qwen-plus` 立刻返回 200。**现已把全项目默认模型改为 `qwen-plus`**（`src/pipeline.py:67` 的 `RunConfig.answering_model`、`max`/`pdr` 预设、`src/qa/processor.py:28`、`src/llm/api.py:678/682`、`src/retrieval/reranking.py:40`），输出文件名后缀也随之变为 `_qwen_plus`（`answers_qwen_plus.json`）。仍保留两个覆盖入口：
+`qwen-turbo` 持续返回 `Throttling.RateQuota`（间隔 75s 再试仍 429），而同一 key 的 `qwen-plus` 立刻返回 200。**现已把全项目默认模型改为 `qwen-plus`**（`src/pipeline.py:75` 的 `RunConfig.answering_model`、`max`/`pdr` 预设、`src/qa/processor.py:29`、`src/llm/api.py:678/682`、`src/retrieval/reranking.py:43`），输出文件名后缀也随之变为 `_qwen_plus`（`answers_qwen_plus.json`）。仍保留两个覆盖入口：
 - 回答模型：`python main.py process-questions --config max --model qwen-plus`
 - 重排模型：环境变量 `DASHSCOPE_RERANK_MODEL`（默认 `qwen-plus`）
 用 `qwen-plus` 实测：**5/5 全部成功、0 错误、0 N/A**。
@@ -327,9 +328,9 @@ parse_pdf_reports → PDFParser(docling) → 01_parsed_reports/*.json
 ### 6.19 ✅（本次新增）Doc2Query：三处「照搬」翻车点与对策
 参考实现 `reference/CASE-知识库处理/1-知识库问题生成与检索优化-BM25.py` 的逻辑能跑通，但直接搬进本项目有三处会坏：
 
-1. **独立「问题索引」→ 必然 `IndexError`**：参考实现把每个生成问题当成一篇独立文档建 BM25，文档数 = chunk 数 × 问题数（默认 5 倍）。本项目 `BM25Retriever` 用**与 chunk 相同的下标**取原文（`src/retrieval/hybrid.py:113` 的 `chunk = chunks[index]`，向量路径同理在 `src/retrieval/hybrid.py:290`），索引条数与 `chunks` 条数一旦不等就会越界。对策：`build_augmented_text(chunk)`（`src/chunking/doc2query.py:49`）把「原文 + `\n\n相关问题：` + 问题」拼回**同一个文档**，索引与 chunk 严格 1:1；`src/retrieval/hybrid.py:103` 另加了「索引条数 ≠ chunks 条数」的可读报错，不再裸越界。
+1. **独立「问题索引」→ 必然 `IndexError`**：参考实现把每个生成问题当成一篇独立文档建 BM25，文档数 = chunk 数 × 问题数（默认 5 倍）。本项目 `BM25Retriever` 用**与 chunk 相同的下标**取原文（`src/retrieval/hybrid.py:113` 的 `chunk = chunks[index]`，向量路径同理在 `src/retrieval/hybrid.py:290`），索引条数与 `chunks` 条数一旦不等就会越界。对策：`build_augmented_text(chunk)`（`src/chunking/doc2query.py:50`）把「原文 + `\n\n相关问题：` + 问题」拼回**同一个文档**，索引与 chunk 严格 1:1；`src/retrieval/hybrid.py:103` 另加了「索引条数 ≠ chunks 条数」的可读报错，不再裸越界。
 2. **分词口径必须一致**：参考实现用 jieba，本项目索引期（`src/indexing/ingestion.py`）与查询期（`src/retrieval/hybrid.py`）都走 `src/indexing/tokenization.py:12` 的 `tokenize_for_bm25`。混用会让新索引与既有 BM25 库的切词方式不同、检索分数不可比，因此 `src/chunking/doc2query.py` 只做问题扩写，**不引入 jieba**。
-3. **没有断点续跑 → 重复烧配额**：`Doc2QueryGenerator.generate_for_chunks`（`src/chunking/doc2query.py:110`）先过滤掉已带 `generated_questions` 的 chunk，只处理待生成部分；单批失败在 `src/chunking/doc2query.py:123` 被捕获后只跳过该批并打印批次号，下次重跑会自然续上，不会让整份报告前功尽弃。
+3. **没有断点续跑 → 重复烧配额**：`Doc2QueryGenerator.generate_for_chunks`（`src/chunking/doc2query.py:111`）先过滤掉已带 `generated_questions` 的 chunk，只处理待生成部分；单批失败在 `src/chunking/doc2query.py:123` 被捕获后只跳过该批并打印批次号，下次重跑会自然续上，不会让整份报告前功尽弃。
 
 落盘与切换：增强索引单独写成 `{公司}_aug.pkl`（`BM25Ingestor.process_reports(..., use_generated_questions=True)`，`src/indexing/ingestion.py:100`），**不覆盖**原 `content` 索引；检索侧 `BM25Retriever(index_variant="augmented")`（`src/retrieval/hybrid.py:59`）读它，`HybridRetriever(use_doc2query=True)`（`src/retrieval/hybrid.py:352`）切换。默认关闭：`RunConfig.use_doc2query: bool = False`（`src/pipeline.py:65`），需显式跑 `doc2query` + `build-bm25 --doc2query` 再用 `process-questions --doc2query`。
 
@@ -344,7 +345,7 @@ parse_pdf_reports → PDFParser(docling) → 01_parsed_reports/*.json
 2. **保留「需求 / 问题」过滤口径**：`SKIP_KNOWLEDGE_TYPES = {"需求", "问题"}`（`src/knowledge/distillation.py:32`），`distill_answers`（`src/knowledge/distillation.py:148`）在入库前按 `knowledge_type` 丢弃这两类——它们描述的是「用户想做什么」，不是可复用的财报事实。保留的类型只有 事实 / 流程 / 注意。
 3. **补上回灌环节**：`_merge_by_type`（`src/knowledge/distillation.py:121`）按类型分组让 LLM 合并去重，并用 `(类型, 内容前 50 字)` 的频次给 `confidence/frequency` 加权；产物写 `knowledge/dialogue_knowledge.json` 与可读版 `.md`（`src/knowledge/distillation.py:275`）。`DialogueKnowledgeStore`（`src/knowledge/distillation.py:219`）用 BM25 检索，`build_context`（`src/knowledge/distillation.py:260`）把命中知识拼到 `rag_context` 前面（上限 1200 字符）。
 
-接入点：`QuestionsProcessor.get_answer_for_company`（`src/qa/processor.py:141`）在 `rag_context` 构造后注入，日志打印 `[对话知识] 注入历史知识 N 字符`（`src/qa/processor.py:181`）；构造参数 `use_dialogue_knowledge / dialogue_knowledge_path`（`src/qa/processor.py:34-35`），由 `RunConfig.use_dialogue_knowledge`（`src/pipeline.py:66`）和 CLI `process-questions --dialogue-knowledge` 打开。实测 `distill-dialogue --max-turns 5`：抽取 16 条、合并后 14 条。
+接入点：`QuestionsProcessor.get_answer_for_company`（`src/qa/processor.py:144`）在 `rag_context` 构造后注入，日志打印 `[对话知识] 注入历史知识 N 字符`（`src/qa/processor.py:181`）；构造参数 `use_dialogue_knowledge / dialogue_knowledge_path`（`src/qa/processor.py:34-35`），由 `RunConfig.use_dialogue_knowledge`（`src/pipeline.py:66`）和 CLI `process-questions --dialogue-knowledge` 打开。实测 `distill-dialogue --max-turns 5`：抽取 16 条、合并后 14 条。
 
 ### 6.21 ✅（本次新增）健康度检查：必须分批 + 财报口径的「过期」
 参考实现 `reference/CASE-知识库处理/3-知识库健康度检查.py` 把整个知识库塞进一个 prompt（示例只有 5 条）。本项目 9 份报告共 **377 个 chunk**，单 prompt 既超长又会让模型漏检，因此 `src/knowledge/health.py` 必须改写：
@@ -599,7 +600,7 @@ python main.py health-check
 Notebook 里单条试跑：
 
 ```python
-from src.pipeline import Pipeline, configs
+from pipeline import Pipeline, configs
 from pyprojroot import here
 
 p = Pipeline(here()/"data"/"stock_data", run_config=configs["max"])
@@ -614,7 +615,7 @@ print(ans)
 | 关注点 | 位置 |
 |---|---|
 | 路径派生 | `src/pipeline.py:23-51` |
-| 运行参数默认值 | `src/pipeline.py:52-68` |
+| 运行参数默认值 | `src/pipeline.py:59-75` |
 | 各阶段方法 | `src/pipeline.py:71-581` |
 | 增量构建机制 | `src/pipeline.py:204-269` |
 | 配置预设 | `src/pipeline.py:448-483` |

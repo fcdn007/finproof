@@ -12,8 +12,8 @@ dashscope 没有 OpenAI 的 `response_format`，因此走「把 Pydantic schema 
 `rerank_documents` 会把 `None` 换成该块的归一化距离（即退回向量分），并在结果里标记 `rerank_fallback=True`。
 
 ```
-src/retrieval/hybrid.py:429/449/452  candidates  # [{text, distance, page, ...}]
-src/retrieval/hybrid.py:455          if not llm_reranking: return candidates[:top_n]（不走本模块）
+src/retrieval/hybrid.py:440/452/460  candidates  # [{text, distance, page, ...}]
+src/retrieval/hybrid.py:466–467      if not llm_reranking: return candidates[:top_n]（不走本模块）
                               │
                               ▼
 LLMReranker.rerank_documents (281–385)
@@ -28,7 +28,7 @@ LLMReranker.rerank_documents (281–385)
    relevance_score 为 None ─► 退回 normalized_distance，并打 rerank_fallback=True  (320–324 / 361–365)
    combined_score = 0.7*relevance_score + 0.3*normalized_distance   (326–330 / 366–370)，∈ [0,1]
                               ▼
-   all_results.sort(desc) (384) ─► src/retrieval/hybrid.py:473 取 top_n
+   all_results.sort(desc) (384) ─► src/retrieval/hybrid.py:480 取 top_n
 
 JinaReranker (14–39) ─► POST https://api.jina.ai/v1/rerank ─► 【全仓无调用方，死代码】
 ```
@@ -41,9 +41,9 @@ JinaReranker (14–39) ─► POST https://api.jina.ai/v1/rerank ─► 【全�
      支持「单块逐个打」与「一批一起打」两种模式，并用加权平均把 LLM 分与归一化后的向量分融合成 `combined_score`；
      `relevance_score` 在运行时是 `Optional` 语义：LLM 没给出可用分数时为 `None`，融合阶段退回该块的向量分；
   3. 模块级常量与函数（41–115）：模型名解析、schema 文本生成、JSON 提取、分数收敛与正则兜底——它们只服务于 dashscope 分支。
-- **不是什么**：不做检索/召回（`src/retrieval/hybrid.py`）、不做 RRF 融合（`src/retrieval/hybrid.py:366`）、不做 embedding
+- **不是什么**：不做检索/召回（`src/retrieval/hybrid.py`）、不做 RRF 融合（`src/retrieval/hybrid.py:377`）、不做 embedding
   （`src/indexing/ingestion.py`）、不定义提示词文本（`src/llm/prompts.py`）、不做答案生成（`src/llm/api.py`）；
-  也**不做截断**——本模块始终返回全部文档，`top_n` 由调用方切片（`src/retrieval/hybrid.py:473`）。
+  也**不做截断**——本模块始终返回全部文档，`top_n` 由调用方切片（`src/retrieval/hybrid.py:480`）。
 
 对外符号清单：
 
@@ -89,7 +89,7 @@ JinaReranker (14–39) ─► POST https://api.jina.ai/v1/rerank ─► 【全�
 - `src/retrieval/reranking.py:123` `self.llm = self.set_up_llm()`——构造即建客户端。
 - `src/retrieval/reranking.py:124–125` 从 `prompts.RerankingPrompt` 取两份**原始** system prompt；
   `src/retrieval/reranking.py:126–127` 取 `RetrievalRankingSingleBlock` / `RetrievalRankingMultipleBlocks` 两个 Pydantic 模型，
-  openai 分支用它们作 `response_format`（195 / 235）。
+  openai 分支用它们作 `response_format`（195 / 241）。
 - `src/retrieval/reranking.py:128–129` 注释说明 dashscope 无法走 `response_format`；
   `src/retrieval/reranking.py:130–135` 用 `prompts.build_system_prompt(指令, "", _schema_source(schema))` 生成两份**带 schema 的** system prompt
   （`system_prompt_single_block_with_schema` / `system_prompt_multiple_blocks_with_schema`），只给 dashscope 分支用（202 / 248）。
@@ -221,7 +221,7 @@ JinaReranker (14–39) ─► POST https://api.jina.ai/v1/rerank ─► 【全�
 
 ```
 query ─┐  candidates: List[Dict] {text, distance, page|lines, sha1, file_name}
-       │  （src/retrieval/hybrid.py:429 向量检索 / 441 BM25 / 449 RRF 融合 / 452 纯向量）
+       │  （src/retrieval/hybrid.py:440 向量检索 / 452 BM25 / 460 RRF 融合 / 463 纯向量）
        ▼
 LLMReranker.rerank_documents (281) ── 293–295 documents 为空 → return []
        │                           ├─ 298 按 documents_batch_size 切批
@@ -238,7 +238,7 @@ LLMReranker.rerank_documents (281) ── 293–295 documents 为空 → return 
 relevance_score is None ─► 换成 normalized_distance[id(doc)]，写 rerank_fallback=True  (320–324 / 361–365)
 combined_score = 0.7*relevance_score + 0.3*normalized_distance   (326–330 / 366–370)，两项都在 [0,1]
        ▼
-all_results 降序 (384) ─► src/retrieval/hybrid.py:473 reranked_results[:top_n]
+all_results 降序 (384) ─► src/retrieval/hybrid.py:480 reranked_results[:top_n]
 ```
 
 实测验证（本次按当前代码复跑，`DASHSCOPE_API_KEY` 来自 `.env`）：
@@ -261,14 +261,14 @@ all_results 降序 (384) ─► src/retrieval/hybrid.py:473 reranked_results[:to
 | 第三方库 | `requests==2.32.3` | `requirements.txt:6`；`src/retrieval/reranking.py:8` 导入，仅 `JinaReranker.rerank`（37）使用 |
 | 第三方库 | `openai==1.51.2` | `requirements.txt:5`；`src/retrieval/reranking.py:7` 导入，`OpenAI(...)`（141）与 `.beta.chat.completions.parse`（188/234）使用 |
 | 第三方库 | `python-dotenv==1.0.1` | `requirements.txt:3`；`src/retrieval/reranking.py:6` 导入，22/139 调 `load_dotenv()` |
-| 第三方库（延迟导入） | `dashscope==1.27.7` | `requirements.txt:37`；`src/retrieval/reranking.py:143` 函数内导入，144/161 使用 |
-| 项目内模块 | `import src.prompts as prompts`（9） | `build_system_prompt`（prompts.py:7–18）、`RerankingPrompt`（prompts.py:415，拆分见 416/437）、`RetrievalRankingSingleBlock`（458）、`RetrievalRankingMultipleBlocks`（463） |
+| 第三方库（延迟导入） | `dashscope==1.27.7` | `requirements.txt:38`；`src/retrieval/reranking.py:143` 函数内导入，144/161 使用 |
+| 项目内模块 | `from llm import prompts as prompts`（9） | `build_system_prompt`（prompts.py:7–16）、`RerankingPrompt`（prompts.py:415，拆分见 416/437）、`RetrievalRankingSingleBlock`（458）、`RetrievalRankingMultipleBlocks`（463） |
 | 环境变量 | `JINA_API_KEY` | `src/retrieval/reranking.py:23`，仅 `JinaReranker.get_headers` 读 |
 | 环境变量 | `OPENAI_API_KEY` | `src/retrieval/reranking.py:141`，`provider == "openai"` 时 |
 | 环境变量 | `DASHSCOPE_API_KEY` | `src/retrieval/reranking.py:144`，写入 `dashscope.api_key` 全局属性 |
 | 环境变量 | `DASHSCOPE_RERANK_MODEL` | `src/retrieval/reranking.py:47`，覆盖重排模型；缺省/空串回退 `qwen-plus`（43） |
-| 配置入口 | `llm_reranking` / `llm_reranking_sample_size` | `src/pipeline.py:60–61` 默认 `False` / `30`；`src/pipeline.py:613` 的预设把 `llm_reranking=True` |
-| 配置入口 | `documents_batch_size` / `llm_weight` | `src/retrieval/hybrid.py:401`/`403` 默认 `10` / `0.7`；`QuestionsProcessor`（`src/qa/processor.py:153–159`）不透传 batch size，因此生产默认走 10 |
+| 配置入口 | `llm_reranking` / `llm_reranking_sample_size` | `src/pipeline.py:67–68` 默认 `False` / `30`；`src/pipeline.py:678` 的预设把 `llm_reranking=True` |
+| 配置入口 | `documents_batch_size` / `llm_weight` | `src/retrieval/hybrid.py:412`/`414` 默认 `10` / `0.7`；`QuestionsProcessor`（`src/qa/processor.py:148–155`）不透传 batch size，因此生产默认走 10 |
 | 文件路径 | 无 | 本模块不读写任何文件 |
 | 模块级常量 | `_DEFAULT_RERANK_MODEL`（43） | 唯一模块级常量；Jina URL/模型仍硬编码在方法体内（17、31） |
 | 硬编码模型 | `jina-reranker-v2-base-multilingual`(31) / `gpt-4o-mini`(189,235) / `qwen-plus`(43 默认) | 重排模型已可通过 `DASHSCOPE_RERANK_MODEL` 覆盖，其余仍需改源码 |
@@ -277,12 +277,12 @@ all_results 降序 (384) ─► src/retrieval/hybrid.py:473 reranked_results[:to
 
 上游（谁调用它）：
 
-- `src/retrieval/hybrid.py:13` `from src.reranking import LLMReranker`——**全仓库唯一的导入点**。
-- `src/retrieval/hybrid.py:363` `self.reranker = LLMReranker() if llm_reranking else None`——provider 用默认 `dashscope`。
-- `src/retrieval/hybrid.py:460–465` `self.reranker.rerank_documents(query=query, documents=candidates, documents_batch_size=documents_batch_size, llm_weight=llm_weight)`。
-- `src/retrieval/hybrid.py:455–456` `if not self.llm_reranking: return candidates[:top_n]`——未开启重排时根本不走本模块。
-- 间接触发：`src/qa/processor.py:5` 导入 `HybridRetriever`，`src/qa/processor.py:134–140` 构造它并透传 `llm_reranking`；
-  `src/pipeline.py:537–538`、`571–572` 把 `RunConfig` 的开关继续往下传。
+- `src/retrieval/hybrid.py:13` `from retrieval.reranking import LLMReranker`——**全仓库唯一的导入点**。
+- `src/retrieval/hybrid.py:374` `self.reranker = LLMReranker() if llm_reranking else None`——provider 用默认 `dashscope`。
+- `src/retrieval/hybrid.py:471–476` `self.reranker.rerank_documents(query=query, documents=candidates, documents_batch_size=documents_batch_size, llm_weight=llm_weight)`。
+- `src/retrieval/hybrid.py:466–467` `if not self.llm_reranking: return candidates[:top_n]`——未开启重排时根本不走本模块。
+- 间接触发：`src/qa/processor.py:5` 导入 `HybridRetriever`，`src/qa/processor.py:147–155` 构造它并透传 `llm_reranking`；
+  `src/pipeline.py:549–550`（`process_questions`）与 `581–582`（`_build_processor`）把 `llm_reranking` / `llm_reranking_sample_size` 继续往下传。
 - `JinaReranker`：**无任何调用点**（`grep -rn "JinaReranker" --include=*.py` 只命中 `src/retrieval/reranking.py:14`），是死代码。
 
 下游（它调用谁）：
@@ -346,8 +346,8 @@ all_results 降序 (384) ─► src/retrieval/hybrid.py:473 reranked_results[:to
 - `src/retrieval/reranking.py:14–39` + `23` **死代码 + 无效调用**：`JinaReranker` 无调用点，连带 `import requests`（8）与 `JINA_API_KEY` 只为它存在
   （删类可一并去掉 `requests` 依赖）；缺 key 时头是 `Bearer None`，静默发出无效请求。
 - `src/retrieval/reranking.py:144`：`dashscope.api_key = ...` 改的是模块级全局状态，同进程内多个 `LLMReranker` 实例会互相覆盖 key。
-- `src/retrieval/reranking.py:281` vs `src/retrieval/hybrid.py:401`：默认值不一致——本模块 `documents_batch_size=4`，
-  `HybridRetriever.retrieve_by_company_name` 是 `10`；因 `src/retrieval/hybrid.py:460–465` 总显式传参，本模块默认 4 实际从不生效。
+- `src/retrieval/reranking.py:281` vs `src/retrieval/hybrid.py:412`：默认值不一致——本模块 `documents_batch_size=4`，
+  `HybridRetriever.retrieve_by_company_name` 是 `10`；因 `src/retrieval/hybrid.py:471–476` 总显式传参，本模块默认 4 实际从不生效。
 - `src/retrieval/reranking.py:50–52`：`_schema_source` 依赖 `inspect.getsource`，对交互式/动态定义（`exec` 出来）的 Pydantic 模型会抛 `OSError`；
   另外 schema 源码每轮请求都重复塞进 system prompt，会额外消耗输入 token。
 
@@ -356,7 +356,7 @@ all_results 降序 (384) ─► src/retrieval/hybrid.py:473 reranked_results[:to
 `LLMReranker` 无本地依赖、可直接单测（需 `.env` 中有 `DASHSCOPE_API_KEY`；走 openai 则需 `OPENAI_API_KEY`）：
 
 ```python
-from src.reranking import LLMReranker
+from retrieval.reranking import LLMReranker
 
 # 默认 provider="dashscope" 已可用：JSON 解析 + 兜底 + 归一化融合都在类内
 reranker = LLMReranker()          # 模型默认 qwen-plus，可用 DASHSCOPE_RERANK_MODEL 覆盖
@@ -382,7 +382,7 @@ reranker.rerank_documents("q", [], documents_batch_size=4)        # []
 `extract_json_object` 也能处理被 json 代码围栏包住的输出，以及 JSON 前后带解释文字的情况：
 
 ```python
-from src.reranking import LLMReranker, extract_json_object, fallback_score, clamp_score
+from retrieval.reranking import LLMReranker, extract_json_object, fallback_score, clamp_score
 
 r = LLMReranker()
 r.get_rank_for_single_block(query, documents[0]["text"])          # {'relevance_score': 1.0, 'reasoning': ...}
@@ -398,7 +398,7 @@ clamp_score(1.7)                                                  # 1.0
 常规入口（走 `src/retrieval/hybrid.py`，无需直接实例化）：
 
 ```bash
-python main.py answer-questions            # llm_reranking 由 PipelineConfig 决定（src/pipeline.py:60/613）
+python main.py process-questions            # llm_reranking 由 RunConfig 决定（src/pipeline.py:67/678）
 ```
 
-对应调度代码：`src/retrieval/hybrid.py:363` 构造重排器 → `src/retrieval/hybrid.py:460` 调用 `rerank_documents` → `src/retrieval/hybrid.py:473` 取 `top_n`。
+对应调度代码：`src/retrieval/hybrid.py:374` 构造重排器 → `src/retrieval/hybrid.py:471` 调用 `rerank_documents` → `src/retrieval/hybrid.py:480` 取 `top_n`。

@@ -2,7 +2,7 @@
 
 > 面向：需要理解「RAG 问答答案从哪来、为什么结构对不上」这一段，并要排查多 provider 行为差异、结构化输出兜底、异步批量调用的开发者。
 > 覆盖：`src/llm/api.py`（共 751 行），即问答层的**大模型调用与结构化输出层**。
-> 最后更新：2026-10-08
+> 最后更新：2026-11-30
 
 ## 0. 一句话定位
 
@@ -11,7 +11,7 @@ API 的差异，统一返回结构化 `dict`（不合格就兜底），并额外
 是整个问答流水线**唯一的大模型出口**。
 
 ```
-schema 字符串                     questions_processing.QuestionsProcessing
+schema 字符串                     qa.processor.QuestionsProcessor
   │                                     │
   │                     APIProcessor(provider=api_provider)  (374)
   │                                     │  工厂：openai/ibm/gemini/dashscope → 四个 Base*Processor
@@ -32,7 +32,7 @@ answer_dict ──(425–460 兜底校验)──► {step_by_step_analysis, reas
 
 异步批量（表格序列化专用）：
 queries ──AsyncOpenaiProcessor.process_structured_ouputs_requests (534)──► requests.jsonl
-   ──src.api_request_parallel_processor.process_api_requests_from_file (602)──► results.jsonl
+   ──llm.parallel.process_api_requests_from_file (602)──► results.jsonl
    ──回读 + json.loads + Pydantic 校验 (618–653)──► [{'question', 'answer'}]（按 original_index 排序）
            ▼
    src/tables/serializer.py:192（唯一调用点）
@@ -53,7 +53,7 @@ queries ──AsyncOpenaiProcessor.process_structured_ouputs_requests (534)─�
 | 符号 | 行号 | 类型 | 职责 |
 |---|---|---|---|
 | `BaseOpenaiProcessor` | 20–85 | 类 | OpenAI 同步客户端：结构化/非结构化输出、tiktoken 计数 |
-| `BaseOpenaiProcessor.count_tokens` | 78–85 | 静态方法 | 以 `o200k_base` 统计 token 数（被 `TableSerializer` 继承复用） |
+| `BaseOpenaiProcessor.count_tokens` | 79–85 | 静态方法 | 以 `o200k_base` 统计 token 数（被 `TableSerializer` 继承复用） |
 | `BaseIBMAPIProcessor` | 89–239 | 类 | IBM 网关 REST：余额、模型列表、嵌入、文本生成 + JSON 修复重解析 |
 | `BaseGeminiProcessor` | 242–370 | 类 | Google Gemini：tenacity 重试 + 结构化解析 + 二次重解析 |
 | `APIProcessor` | 373–518 | 类 | provider 工厂 + `send_message` 路由 + RAG 问答 + 比较问题重写 |
@@ -77,7 +77,7 @@ queries ──AsyncOpenaiProcessor.process_structured_ouputs_requests (534)─�
 |---|---|---|---|---|
 | `set_up_llm` | 26–34 | 装配 OpenAI 客户端 | — | `OpenAI` |
 | `send_message` | 36–76 | 发一条对话并解析结构化输出 | 见下表 | `str` 或 `dict` |
-| `count_tokens`（`@staticmethod`） | 78–85 | tiktoken 计数 | `string, encoding_name="o200k_base"` | `int` |
+| `count_tokens`（`@staticmethod`） | 79–85 | tiktoken 计数 | `string, encoding_name="o200k_base"` | `int` |
 
 `send_message` 参数（36–45）：`model=None, temperature=0.5, seed=None, system_content='You are a helpful assistant.', human_content='Hello!', is_structured=False, response_format=None`。
 
@@ -259,7 +259,7 @@ queries ──AsyncOpenaiProcessor.process_structured_ouputs_requests (534)─�
 - `src/llm/api.py:655–659` 按 `preserve_*` 决定 `os.remove`；`src/llm/api.py:660–669` 的 `else` 分支
   把结果文件**重读、排序后原地覆盖**，`664` 行同样依赖 `x[2]['original_index']` 的行结构。
 - **异常**：JSON 解码失败只打印并 `continue`（626–627），因此返回列表长度可能**少于** `queries` 长度；
-  `tables_serialization.py:203` 用 `zip(table_indices, results)` 对齐，行数不齐会静默错配。
+  `src/tables/serializer.py:206` 用 `zip(table_indices, results)` 对齐，行数不齐会静默错配。
 
 ### 2.6 `BaseDashscopeProcessor`（第 674–751 行）
 
@@ -286,7 +286,7 @@ queries ──AsyncOpenaiProcessor.process_structured_ouputs_requests (534)─�
 **同步问答路径**（`schema in {name, number, boolean, names, comparative, string}`）：
 
 ```
-questions_processing.QuestionsProcessing(self.api_provider)
+src/qa/processor.py:56  QuestionsProcessor(api_provider)
         │
         ▼
 APIProcessor.__init__(374) ──► self.processor = Base{Openai,IBM,Gemini,Dashscope}Processor
@@ -304,7 +304,7 @@ get_answer_from_rag_context(413)
         ▼
 {step_by_step_analysis, reasoning_summary, relevant_pages, final_answer}
         ▼
-questions_processing.py:171 → 上层补 "references"（534–543）
+src/qa/processor.py:206 → 上层补 "references"（comparative 路径为 566）
 ```
 
 **异步批量路径**（表格序列化）：
@@ -342,34 +342,35 @@ AsyncOpenaiProcessor.process_structured_ouputs_requests(534)
 | 第三方库 | `tenacity` | `src/llm/api.py:16`；`requirements.txt` **未列出**，靠 `google-generativeai` 间接引入 → 隐式依赖 |
 | 标准库 | `os`(1)、`json`(2)、`asyncio`(6)、`typing`(4) | `Union/List/Dict/Type/Optional/Literal` 均被使用（341–342、374、503） |
 | 标准库（未使用） | `from copy import deepcopy`（15） | 全文件无第二处出现 → 冗余导入 |
-| 项目内模块 | `src.api_request_parallel_processor.process_api_requests_from_file`（7） | 唯一调用点 `602`；其定义在 `src/llm/parallel.py:58` |
-| 项目内模块 | `import src.prompts as prompts`（10） | 用于 `AnswerSchemaFixPrompt`(228/234/303/311)、6 个 RAG prompt 类(469–498)、`RephrasedQuestionsPrompt`(506/512) |
+| 项目内模块 | `from llm.parallel import process_api_requests_from_file`（7） | 唯一调用点 `602`；其定义在 `src/llm/parallel.py:58` |
+| 项目内模块 | `from llm import prompts as prompts`（10） | 用于 `AnswerSchemaFixPrompt`(228/234/303/311)、6 个 RAG prompt 类(469–498)、`RephrasedQuestionsPrompt`(506/512) |
 | 环境变量 | `OPENAI_API_KEY` | `src/llm/api.py:30`（同步）、`606`（异步批量，但端点是第三方中转） |
 | 环境变量 | `IBM_API_KEY` | `src/llm/api.py:92` |
 | 环境变量 | `GEMINI_API_KEY` | `src/llm/api.py:250` |
-| 环境变量 | `DASHSCOPE_API_KEY` | `src/llm/api.py:677`；`dashscope.api_key` 是**模块级全局**，与 `src/indexing/ingestion.py:97`、`src/retrieval/hybrid.py:130` 共享 |
+| 环境变量 | `DASHSCOPE_API_KEY` | `src/llm/api.py:677`；`dashscope.api_key` 是**模块级全局**，与 `src/indexing/ingestion.py:130`、`src/retrieval/hybrid.py:169` 共享 |
 | 外部端点 | `https://rag.timetoact.at/ibm` | `src/llm/api.py:93`（硬编码 base_url） |
 | 外部端点 | `https://api.agicto.cn/v1/chat/completions` | `src/llm/api.py:546`（第三方 OpenAI 中转，默认值） |
-| 文件路径 | `requests_filepath` / `save_filepath` | 默认 `./temp_async_llm_requests.jsonl` / `./temp_async_llm_results.jsonl`（542–543）；实际由 `src/tables/serializer.py:192–199` 传入 |
-| 模块级常量 | **无** | 没有 `logging.getLogger`、没有模块级常量；全文件使用 `print`（74、190、269、286、296、326、330、363、716、725、750 等） |
+| 文件路径 | `requests_filepath` / `save_filepath` | 默认 `./temp_async_llm_requests.jsonl` / `./temp_async_llm_results.jsonl`（542–543）；实际由 `src/tables/serializer.py:192–203` 传入 |
+| 模块级常量 | **无** | 没有 `logging.getLogger`、没有模块级常量；全文件使用 `print`（74、191、269、286、296、326、330、363、716、725、750 等） |
 
 ## 5. 调用关系
 
 上游（谁调用它）：
 
-- `src/qa/processor.py:6` `from src.api_requests import APIProcessor`
-- `src/qa/processor.py:47` `self.openai_processor = APIProcessor(provider=api_provider)`
-  —— `api_provider` 由 `src/pipeline.py:66`（`api_provider: str = "dashscope"`）经 `src/pipeline.py:409`、`src/pipeline.py:443` 传入
-- `src/qa/processor.py:168–173` `get_answer_from_rag_context(question=..., rag_context=..., schema=..., model=self.answering_model)`
-- `src/qa/processor.py:487–490` `get_rephrased_questions(original_question=..., companies=...)`
-- `src/qa/processor.py:535–540` `get_answer_from_rag_context(..., schema="comparative", ...)`，
-  `src/qa/processor.py:540` 紧接着 `comparative_answer["references"] = aggregated_references`（要求返回 dict）
-- `src/tables/serializer.py:9` `from src.api_requests import BaseOpenaiProcessor, AsyncOpenaiProcessor`
+- `src/qa/processor.py:6` `from llm.api import APIProcessor`
+- `src/qa/processor.py:56` `self.openai_processor = APIProcessor(provider=api_provider)`
+  —— `api_provider` 由 `src/pipeline.py:74`（`api_provider: str = "dashscope"`）经 `src/pipeline.py:553`、`src/pipeline.py:585` 传入
+- `src/qa/processor.py:191–196` `get_answer_from_rag_context(question=..., rag_context=..., schema=..., model=self.answering_model)`；
+  `src/qa/processor.py:206` 写 `answer_dict["references"]`
+- `src/qa/processor.py:510–513` `get_rephrased_questions(original_question=..., companies=...)`
+- `src/qa/processor.py:558–566` `get_answer_from_rag_context(..., schema="comparative", ...)`，
+  `src/qa/processor.py:566` 紧接着 `comparative_answer["references"] = aggregated_references`（要求返回 dict）
+- `src/tables/serializer.py:9` `from llm.api import BaseOpenaiProcessor, AsyncOpenaiProcessor`
 - `src/tables/serializer.py:34` `class TableSerializer(BaseOpenaiProcessor)` —— 继承以复用 `count_tokens`
 - `src/tables/serializer.py:123` `self.send_message(model='gpt-4o-mini', temperature=0, is_structured=True, ...)`
   —— 解析到继承来的 `BaseOpenaiProcessor.send_message`（`src/llm/api.py:36`）
 - `src/tables/serializer.py:133–134` `self.count_tokens(...)` → `src/llm/api.py:79`
-- `src/tables/serializer.py:192–202` `await AsyncOpenaiProcessor().process_structured_ouputs_requests(...)`
+- `src/tables/serializer.py:192–203` `await AsyncOpenaiProcessor().process_structured_ouputs_requests(...)`
 
 下游（它调用谁）：
 
@@ -422,8 +423,8 @@ AsyncOpenaiProcessor.process_structured_ouputs_requests(534)
   与 `618–653` 的解析完全重复；`662` 行 `[json.loads(line) for line in f]` 会一次性把整个文件读进内存。
 - `src/llm/api.py:675–678` `BaseDashscopeProcessor` **没有 `load_dotenv()`**（其它三个 provider 有：28、91、249），
   而 `APIProcessor` 的默认 provider 恰是 `"dashscope"`（374）。裸进程里 `APIProcessor()` 会拿到 `api_key=None`；
-  实际能跑通是因为 `src/retrieval/hybrid.py:120`、`src/retrieval/hybrid.py:169`、`src/retrieval/reranking.py:18` 更早调过 `load_dotenv()` —— 隐式顺序依赖。
-- `src/llm/api.py:677` 直接写模块级全局 `dashscope.api_key`；`src/indexing/ingestion.py:97`、`src/retrieval/hybrid.py:130` 也写同一全局，
+  实际能跑通是因为 `src/retrieval/hybrid.py:159`、`src/retrieval/hybrid.py:208`、`src/retrieval/reranking.py:139` 更早调过 `load_dotenv()` —— 隐式顺序依赖。
+- `src/llm/api.py:677` 直接写模块级全局 `dashscope.api_key`；`src/indexing/ingestion.py:130`、`src/retrieval/hybrid.py:169` 也写同一全局，
   多处竞争赋值（值相同时无害，一旦有一处传别的 key 就会互相污染）。
 - `src/llm/api.py:680–690` **接口不一致**：DashScope 的 `model` 默认是 `"qwen-plus"` 而非 `None`，
   `temperature` 默认 `0.1` 而非 `0.5`；`is_structured` / `response_format` 被完全忽略（`693` 自陈「暂不支持结构化输出」），
@@ -447,7 +448,7 @@ AsyncOpenaiProcessor.process_structured_ouputs_requests(534)
 同步问答（最常用路径，provider 显式指定以便与 `.env` 中的 key 匹配）：
 
 ```python
-from src.api_requests import APIProcessor
+from llm.api import APIProcessor
 
 proc = APIProcessor(provider="dashscope")        # 或 "openai" / "ibm" / "gemini"
 answer = proc.get_answer_from_rag_context(
@@ -473,7 +474,7 @@ questions = proc.get_rephrased_questions(
 直接用底层 provider（绕过 schema 路由，注意 `BaseOpenaiProcessor` 默认 `temperature=0.5`）：
 
 ```python
-from src.api_requests import BaseOpenaiProcessor
+from llm.api import BaseOpenaiProcessor
 p = BaseOpenaiProcessor()
 text = p.send_message(human_content="用一句话解释毛利率", is_structured=False)
 ```
@@ -482,7 +483,7 @@ text = p.send_message(human_content="用一句话解释毛利率", is_structured
 
 ```python
 import asyncio
-from src.api_requests import AsyncOpenaiProcessor
+from llm.api import AsyncOpenaiProcessor
 from pydantic import BaseModel
 
 class Blocks(BaseModel):
@@ -504,8 +505,8 @@ results = asyncio.run(AsyncOpenaiProcessor().process_structured_ouputs_requests(
 # results: [{'question': [...messages...], 'answer': {...}|""}, ...]，已按 metadata.original_index 排序
 ```
 
-CLI 入口（provider 由 `src/pipeline.py:66` 决定，默认 dashscope）：
+CLI 入口（provider 由 `src/pipeline.py:74` 决定，默认 dashscope）：
 
 ```bash
-python main.py pipeline --api-provider dashscope
+python main.py process-questions --config base --model qwen-plus
 ```

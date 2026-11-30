@@ -170,7 +170,7 @@ build_context(question) → search(question, top_k=3)                          (
 
 ## 5. 调用关系
 
-- `src/memory/__init__.py:13–19` 重新导出 `ElasticsearchMemoryStore, MemoryHit, MemoryStore, SQLiteMemoryStore, build_memory_store`（`__all__` 23–33）。
+- `src/memory/__init__.py:13–19` 重新导出 `ElasticsearchMemoryStore, MemoryHit, MemoryStore, SQLiteMemoryStore, build_memory_store`（`__all__` 32–36）。
 - `src/memory/manager.py:19` import；`51` `build_memory_store(prefer)`；`139` `search(question, top_k=…)`；`194` `index_turns(...)`（turn dict 里带 `msg_id`，`manager.py:202`/`209`）；
   `254` `count()`；`271` `delete_session(...)`；`280` `close()`。
 - `src/qa/processor.py:590` / `:612` 间接经由 `MemoryManager`，不直接 import。

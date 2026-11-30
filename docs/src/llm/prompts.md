@@ -2,13 +2,13 @@
 
 > 面向：需要修改问答行为、调整 LLM 输出结构、或新增一种 `kind` 的 RAG 开发者；也是排查「模型为什么不按格式回答」时的第一站。
 > 覆盖：`src/llm/prompts.py`（共 508 行）。全部为模块级**常量定义**（类属性 + Pydantic Schema），没有任何运行时控制流。
-> 最后更新：2026-10-08
+> 最后更新：2026-11-30
 
 ---
 
 ## 0. 一句话定位
 
-`prompts.py` 是**全项目提示词与结构化输出 Schema 的唯一集中定义处**：它把「指令文本（instruction）」「输出示例（example）」「Pydantic Schema（response_format）」三类素材拼装成 system prompt，供 `api_requests.py` 在问答 / 比较 / 重写问题时取用，供 `reranking.py` 在重排打分时取用。
+`prompts.py` 是**全项目提示词与结构化输出 Schema 的唯一集中定义处**：它把「指令文本（instruction）」「输出示例（example）」「Pydantic Schema（response_format）」三类素材拼装成 system prompt，供 `src/llm/api.py` 在问答 / 比较 / 重写问题时取用，供 `src/retrieval/reranking.py` 在重排打分时取用。
 
 ```
 src/llm/prompts.py（本模块：纯常量）
@@ -32,7 +32,7 @@ src/llm/prompts.py ── AnswerSchemaFixPrompt ──▶ src/llm/api.py :228 / 
 ## 1. 模块职责
 
 - **是什么**：一个「文案 + Schema」库。每个 `XxxPrompt` 类都以类属性的形式给出该场景的 instruction、示例、用户模板，并在类定义时（import 时）就调用 `build_system_prompt()` 把前三者拼成可直接塞给 LLM 的 `system_prompt` / `system_prompt_with_schema` 字符串。
-- **不是什么**：不发起任何 API 调用、不做路径/配置解析、不含业务逻辑分支。它唯一的函数 `build_system_prompt()` 只做字符串拼接。它也不负责把 schema 传给 provider——那是 `api_requests.py` 的事。
+- **不是什么**：不发起任何 API 调用、不做路径/配置解析、不含业务逻辑分支。它唯一的函数 `build_system_prompt()` 只做字符串拼接。它也不负责把 schema 传给 provider——那是 `src/llm/api.py` 的事。
 
 对外符号清单：
 
@@ -138,30 +138,30 @@ src/llm/prompts.py ── AnswerSchemaFixPrompt ──▶ src/llm/api.py :228 / 
   - `system_prompt_rerank_single_block`（416–435）
   - `system_prompt_rerank_multiple_blocks`（437–456）
 - 两者都定义了 0–1、步长 0.1 的 11 级评分标尺（`0 = 完全无关` … `1 = 完全匹配`），并要求「只基于内容客观评价，不做假设」。
-- 消费方：`src/retrieval/reranking.py:43-44` 将其绑定到 `LLMReranker` 实例。
+- 消费方：`src/retrieval/reranking.py:124-125` 将其绑定到 `LLMReranker` 实例。
 
 ### 2.8 `RetrievalRankingSingleBlock` / `RetrievalRankingMultipleBlocks`（第 458–467 行）
 
 - `RetrievalRankingSingleBlock`（458–461）：`reasoning: str`（460）+ `relevance_score: float`（461）。
 - `RetrievalRankingMultipleBlocks`（463–467）：`block_rankings: List[RetrievalRankingSingleBlock]`（465–467）。
-- 这两个是**模块级** Pydantic 模型（不带 `Prompt` 后缀），不属于任何 Prompt 类；被 `src/retrieval/reranking.py:45-46` 用作 `response_format`。
+- 这两个是**模块级** Pydantic 模型（不带 `Prompt` 后缀），不属于任何 Prompt 类；被 `src/retrieval/reranking.py:126-127` 用作 `response_format`（openai 分支）与 `_schema_source(...)` 的输入（dashscope 分支，130–135）。
 
 ---
 
 ## 3. 数据流
 
 ```
-用户在 questions_processing.py 提出比较问题
+用户在 src/qa/processor.py 提出比较问题
         │
         ▼
-questions_processing.py:487  APIProcessor.get_rephrased_questions()
+src/qa/processor.py:510  APIProcessor.get_rephrased_questions()
         │           使用 RephrasedQuestionsPrompt.system_prompt (prompts.py:67)
         │                + user_prompt (prompts.py:66) + RephrasedQuestions (prompts.py:30)
         ▼
-拆分后的单公司问题 ──▶ questions_processing.py:168 get_answer_from_rag_context()
+拆分后的单公司问题 ──▶ src/qa/processor.py:191 get_answer_from_rag_context()
         │
         ▼
-api_requests.py:464 _build_rag_context_prompts(schema)
+src/llm/api.py:464 _build_rag_context_prompts(schema)
         │   schema="name"      → prompts.py:93–135  (NamePrompt)
         │   schema="number"    → prompts.py:139–231 (NumberPrompt)
         │   schema="boolean"   → prompts.py:235–273 (BooleanPrompt)
@@ -170,9 +170,9 @@ api_requests.py:464 _build_rag_context_prompts(schema)
         │   schema="string"    → prompts.py:469–508 (StringPrompt)
         │   provider=="ibm"/"gemini" 时取 system_prompt_with_schema，否则取 system_prompt
         ▼
-LLM ──非法 JSON──▶ api_requests.py:228/303 AnswerSchemaFixPrompt (prompts.py:390–410) ──▶ 合法 JSON
+LLM ──非法 JSON──▶ src/llm/api.py:228/303 AnswerSchemaFixPrompt (prompts.py:390–410) ──▶ 合法 JSON
 
-另路：reranking.py:43–46 ◀── RerankingPrompt (prompts.py:415–456) + RetrievalRanking* (prompts.py:458–467)
+另路：src/retrieval/reranking.py:124–127 ◀── RerankingPrompt (prompts.py:415–456) + RetrievalRanking* (prompts.py:458–467)
 ```
 
 ---
@@ -206,16 +206,16 @@ pydantic_schema = re.sub(r"^ {4}", "", inspect.getsource(AnswerSchema), flags=re
 
 | 调用点 | 内容 |
 |---|---|
-| `src/llm/api.py:10` | `import src.prompts as prompts`（唯一的项目内导入方之一） |
+| `src/llm/api.py:10` | `from llm import prompts as prompts`（唯一的项目内导入方之一） |
 | `src/llm/api.py:228`, `:234` | `AnswerSchemaFixPrompt.user_prompt.format(...)` / `.system_prompt` |
 | `src/llm/api.py:303`, `:304`, `:311` | 同上（另一条修复路径） |
 | `src/llm/api.py:413–422` | `get_answer_from_rag_context` → 调 `_build_rag_context_prompts` 取 system/user prompt |
 | `src/llm/api.py:464–501` | `_build_rag_context_prompts`：按 schema 字符串映射到 `NamePrompt:469`、`NumberPrompt:474`、`BooleanPrompt:479`、`NamesPrompt:484`、`ComparativePrompt:489`、`StringPrompt:495`（均取 `.system_prompt[_with_schema]` / `.AnswerSchema` / `.user_prompt`） |
 | `src/llm/api.py:503–518` | `get_rephrased_questions` 用 `RephrasedQuestionsPrompt`（`:506` system、`:507` user、`:512` response_format） |
-| `src/retrieval/reranking.py:5` | `import src.prompts as prompts` |
-| `src/retrieval/reranking.py:43–44` | 绑定 `RerankingPrompt.system_prompt_rerank_single_block` / `_multiple_blocks` |
-| `src/retrieval/reranking.py:45–46` | 绑定 `RetrievalRankingSingleBlock` / `RetrievalRankingMultipleBlocks` |
-| 间接上游 | `src/qa/processor.py:168`（单公司问答）、`:487`（比较问题重写）、`:535`（比较结论）——它们调的是 `APIProcessor`，不是直接 import prompts |
+| `src/retrieval/reranking.py:9` | `from llm import prompts as prompts` |
+| `src/retrieval/reranking.py:124–125` | 绑定 `RerankingPrompt.system_prompt_rerank_single_block` / `_multiple_blocks` |
+| `src/retrieval/reranking.py:126–127` | 绑定 `RetrievalRankingSingleBlock` / `RetrievalRankingMultipleBlocks` |
+| 间接上游 | `src/qa/processor.py:191`（单公司问答）、`:510`（比较问题重写）、`:558`（比较结论）——它们调的是 `APIProcessor`，不是直接 import prompts |
 
 ### 下游（它调用谁）
 
@@ -239,7 +239,7 @@ pydantic_schema = re.sub(r"^ {4}", "", inspect.getsource(AnswerSchema), flags=re
 - **`AnswerWithRAGContextStringPrompt` 与其它 Prompt 的 N/A 语义不一致**：string 类在无信息时**不返回 `'N/A'`**，而是返回一段「未找到答案」的文本（`:484-487`），下游若按 `final_answer == "N/A"` 判空会漏判。
 - **`AnswerWithRAGContextStringPrompt.relevant_pages` 同时接受行号与页码**（`:478-483`），而项目在 `pipeline_analysis_report.md` §6.10 中已把 RAG 上下文统一为「page N」；保留行号分支是为兼容旧格式（如 `"Text retrieved from lines 226-255"`）。
 - **`ComparativeAnswerPrompt.relevant_pages` 要求空列表**（`:364`），与所有其它 Schema 的「至少一页」相反；如有通用校验代码假设非空会出错。
-- 无 TODO / 占位符。文件末行 `:508` 之后无内容。
+- 无未实现占位符。文件末行 `:508` 之后无内容。
 
 ---
 
@@ -248,8 +248,8 @@ pydantic_schema = re.sub(r"^ {4}", "", inspect.getsource(AnswerSchema), flags=re
 可独立导入（无副作用、无网络、无磁盘、无密钥）：
 
 ```python
-from src.prompts import AnswerWithRAGContextNumberPrompt as P
-from src.api_requests import APIProcessor  # 仅示范真实链路
+from llm.prompts import AnswerWithRAGContextNumberPrompt as P
+from llm.api import APIProcessor  # 仅示范真实链路
 
 # 1) 直接取拼好的 system prompt（不含 Schema，dashscope 默认路径）
 print(P.system_prompt[:80])
@@ -270,7 +270,7 @@ answer = processor.get_answer_from_rag_context(
 或者直接用 `build_system_prompt` 拼一个自定义 prompt：
 
 ```python
-from src.prompts import build_system_prompt
+from llm.prompts import build_system_prompt
 sp = build_system_prompt("你是助手。", "示例：{...}", "class X(BaseModel): ...")
 ```
 

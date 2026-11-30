@@ -1,7 +1,7 @@
 # mineru_parser.py 分析报告
 
 > 面向：需要理解「本地 PDF → MinerU 云端 → 合并 full.md」这一段、并要排查上传/轮询/分片/归位问题的开发者。
-> 覆盖：`src/parsing/mineru_parser.py`（共 385 行），即解析层「路径 B」（MinerU 精准解析 API 客户端，本地文件上传版）。
+> 覆盖：`src/parsing/mineru_parser.py`（385 行），即解析层「路径 B」（MinerU 精准解析 API 客户端，本地文件上传版）。
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -11,7 +11,7 @@
 ```
 data/stock_data/pdf_reports/*.pdf
           │
-          ├─ check_credentials (77–95)                   ← 可选只读预检（src/pipeline.py:346），不消耗配额
+          ├─ check_credentials (77–95)                   ← 可选只读预检（src/pipeline.py:359），不消耗配额
           ▼
    parse_pdf (320–375)
      ├─ get_page_count (113–115)                    ← PyPDF2 读页数
@@ -22,19 +22,19 @@ data/stock_data/pdf_reports/*.pdf
      ├─ upload_file (167–173)        PUT file_urls[i]（不带 Content-Type）
      ├─ wait_for_batch (176–199)     GET  {API_BASE}/extract-results/batch/{batch_id}（5s 轮询，3600s 超时）
      ├─ _ordered_results (235–242)   按 data_id（缺失则回退 file_name）归位
-     ├─ download_and_extract (220–231) × N   下载 full_zip_url → unzip_file (202–218)
+     ├─ download_and_extract (220–232) × N   下载 full_zip_url → unzip_file (202–217)
      │                                       取 {extract_dir}/full.md
      ├─ _page_blocks_from_content_list (255–278) → _inject_page_markers (281–317)
      │     用 content_list.json 的 page_idx 补 `# Page N`；偏移由 _page_offset_from_name (245–252) 按分片名给出
      └─ '\n\n'.join(md_parts) → MINERU_OUTPUT_DIR/{batch_id}.md  (369–370)
           ▼
-   src/pipeline.py:155 取得路径后 shutil.move（src/pipeline.py:163）→ debug_data/03_reports_markdown/{pdf_stem}.md
+   src/pipeline.py:163 取得路径后 shutil.move（src/pipeline.py:171）→ debug_data/03_reports_markdown/{pdf_stem}.md
 ```
 
 ## 1. 模块职责
 
 - **是什么**：MinerU v4「批量文件上传解析」接口的薄封装。负责鉴权头构造、统一响应校验（`{code,msg,data}`）、上传链接申请、文件 PUT、结果轮询、zip 下载解压、多分片结果按 `data_id` 归位、用 `content_list.json` 补页码标记并按页序合并 `full.md`，以及所有 MinerU 产物的落盘。
-- **不是什么**：不做 Docling 本地解析（那是 `src/parsing/docling_parser.py`，路径 A）；不做 markdown 规整/清洗（`src/parsing/parsed_merger.py`）；不做分块与向量化（`src/chunking/splitter.py`、`src/indexing/ingestion.py`）；**不再有任何阿里云 OSS 代码**（`OSS_PDF_PREFIX`、`build_pdf_url` 已从仓库删除，`src/` 内全仓库 grep 无残留）；不做 markdown 到 `03_reports_markdown` 的搬运（搬运在 `src/pipeline.py:163`）。
+- **不是什么**：不做 Docling 本地解析（那是 `src/parsing/docling_parser.py`，路径 A）；不做 markdown 规整/清洗（`src/parsing/parsed_merger.py`）；不做分块与向量化（`src/chunking/splitter.py`、`src/indexing/ingestion.py`）；**不再有任何阿里云 OSS 代码**（`OSS_PDF_PREFIX`、`build_pdf_url` 已从仓库删除，`src/` 内全仓库 grep 无残留）；不做 markdown 到 `03_reports_markdown` 的搬运（搬运在 `src/pipeline.py:171`）。
 
 对外符号清单：
 
@@ -91,8 +91,8 @@ data/stock_data/pdf_reports/*.pdf
   - `src/parsing/mineru_parser.py:84–88` 探针地址 `GET {API_BASE}/extract-results/batch/credential-probe`（`headers=_auth_header()`、`timeout=30`）：故意指向一个**不存在的 batch_id**，只为触发鉴权校验，**不消耗解析配额**。
   - `src/parsing/mineru_parser.py:89–92` 响应不是 JSON（如网关返回 HTML）时抛「凭证校验失败：…响应不是 JSON」，只截前 200 字符。
   - `src/parsing/mineru_parser.py:93–95` 命中凭证错误即抛；否则返回 `True`。⚠️ **探针返回 200 且业务码为 `-60012 task not found or expire` 属正常结果**——说明鉴权已通过、只是 batch 不存在，`check_credentials` 只判 `_is_credential_error`，不会因此报错。
-  - 也就是说：该函数只把「401/403 或 A0202/A0211」视为失败（响应必须是 JSON，否则在 87–90 行先报错），但不强断言 `code == 0`——`-60012 task not found or expire` 这类业务码会被当作「探针正常返回」。
-- **调用点**：`src/pipeline.py:346` `parse_pdf_reports_mineru` 在批量解析前调用一次；`parse_pdf`（320）**自身不调用**，单文件入口不会自动预检。
+  - 也就是说：该函数只把「401/403 或 A0202/A0211」视为失败（响应必须是 JSON，否则在 89–92 行先报错），但不强断言 `code == 0`——`-60012 task not found or expire` 这类业务码会被当作「探针正常返回」。
+- **调用点**：`src/pipeline.py:359` `parse_pdf_reports_mineru` 在批量解析前调用一次；`parse_pdf`（320）**自身不调用**，单文件入口不会自动预检。
 - **抛出的异常**：`RuntimeError`（未配置 / 非 JSON / 凭证失效）、`requests` 网络异常。
 
 ### 2.3 `_check_response(res, action)`（第 98–110 行）
@@ -159,7 +159,7 @@ data/stock_data/pdf_reports/*.pdf
   - `src/parsing/mineru_parser.py:198–199` 每轮打印进度后 `time.sleep(POLL_INTERVAL_SECONDS)`——日志略吵，但便于观察长任务。
 - **抛出的异常**：`RuntimeError`（解析失败 / 凭证失效）、`TimeoutError`（超时）、`requests` 异常。
 
-### 2.9 `unzip_file(zip_path, extract_dir=None)`（第 202–218 行）
+### 2.9 `unzip_file(zip_path, extract_dir=None)`（第 202–217 行）
 
 - **作用**：解压 zip 到「去掉 `.zip` 后缀的同名目录」。
 - **输入**：zip 路径、可选目标目录。**输出**：`Path`（解压目录）。
@@ -170,7 +170,7 @@ data/stock_data/pdf_reports/*.pdf
   - `extract_dir` 参数在仓库内**无任何调用方传入**（`src/parsing/mineru_parser.py:232` 只用默认值），属于预留参数。
 - **抛出的异常**：`zipfile.BadZipFile`、`OSError`。
 
-### 2.10 `download_and_extract(zip_url, key)`（第 220–231 行）
+### 2.10 `download_and_extract(zip_url, key)`（第 220–232 行）
 
 - **作用**：流式下载解析结果 zip 落盘后解压。
 - **输入**：`full_zip_url`、作为本地文件名的 `key`。**输出**：解压目录 `Path`。
@@ -243,8 +243,8 @@ data/stock_data/pdf_reports/*.pdf
 
 ### 2.16 `__main__` 自测入口（第 378–385 行）
 
-- **作用**：`python -m src.pdf_mineru [pdf]` 直接跑单文件。
-- **关键实现要点**：`src/parsing/mineru_parser.py:379` 在块内 `import sys`；`src/parsing/mineru_parser.py:381–384` 默认 PDF 硬编码为 `data/stock_data/pdf_reports/【财报】中芯国际：中芯国际2024年年度报告.pdf`（用 `Path(__file__).resolve().parent.parent` 定位仓库根）；`src/parsing/mineru_parser.py:385` 有参数则用参数。
+- **作用**：`python -m src.parsing.mineru_parser [pdf]` 直接跑单文件。
+- **关键实现要点**：`src/parsing/mineru_parser.py:379` 在块内 `import sys`；`src/parsing/mineru_parser.py:381–384` 默认 PDF 硬编码为 `data/stock_data/pdf_reports/【财报】中芯国际：中芯国际2024年年度报告.pdf`（用 `Path(__file__).resolve().parents[2]` 定位仓库根）；`src/parsing/mineru_parser.py:385` 有参数则用参数。
 
 ## 3. 数据流
 
@@ -252,7 +252,7 @@ data/stock_data/pdf_reports/*.pdf
 .env ──load_dotenv()(28)──► api_key(31)
                                  │
                                  ├─ check_credentials(77) ── GET .../credential-probe
-                                 │      只读预检，不消耗解析配额（调用方 pipeline.py:346）
+                                 │      只读预检，不消耗解析配额（调用方 pipeline.py:359）
                                  │      失效 → RuntimeError「凭证已失效/过期…更新 .env」
                                  ▼
 pdf_reports/*.pdf ──► parse_pdf(320)
@@ -281,7 +281,7 @@ pdf_reports/*.pdf ──► parse_pdf(320)
                         ▼
         '\n\n'.join(md_parts) ──► mineru_outputs/{batch_id}.md (369–370)
                         ▼
-        src/pipeline.py:155 ──► src/pipeline.py:163 shutil.move
+        src/pipeline.py:163 ──► src/pipeline.py:171 shutil.move
                         ▼
         debug_data/03_reports_markdown/{pdf_stem}.md
 ```
@@ -306,11 +306,11 @@ pdf_reports/*.pdf ──► parse_pdf(320)
 上游（谁调用它）：
 
 - `src/pipeline.py:14` `from src import pdf_mineru`（模块级导入，顺带触发 `load_dotenv()`）。
-- `src/pipeline.py:138–164` `Pipeline.export_reports_to_markdown(file_name)`：先把 `file_name` 相对 `self.paths.pdf_reports_dir` 解析成本地路径（`src/pipeline.py:145–152`），再 `src/pipeline.py:155` `md_path = Path(pdf_mineru.parse_pdf(pdf_path))`，最后 `src/pipeline.py:163` `shutil.move` 到 `reports_markdown_path/{pdf_path.stem}.md`。
-- `src/pipeline.py:319–359` `Pipeline.parse_pdf_reports_mineru(force=False)`（MinerU 批量路径）：解析前先 `src/pipeline.py:346` `pdf_mineru.check_credentials()` 做只读预检，再对每个待解析 PDF 调 `src/pipeline.py:352` `pdf_mineru.parse_pdf(pdf_path)`、`src/pipeline.py:355` `shutil.move` 到 `03_reports_markdown`。
-- `src/cli.py:52–69` `@cli.command('export-markdown')` → `src/cli.py:69` `pipeline.export_reports_to_markdown(name)`；`src/cli.py:62` 无参数时遍历 `pdf_reports_dir.glob('*.pdf')`。**这是 `parse_pdf` 经 CLI 的实际调用链**（`docs/pipeline_analysis_report.md:130`、`245` 有对应描述）；另一条是上一行的 `parse_pdf_reports_mineru`（由 `src/cli.py:40` `pipeline.parse_pdf_reports()` 间接进入）。
+- `src/pipeline.py:146–172` `Pipeline.export_reports_to_markdown(file_name)`：先把 `file_name` 相对 `self.paths.pdf_reports_dir` 解析成本地路径（`src/pipeline.py:153–160`），再 `src/pipeline.py:163` `md_path = Path(pdf_mineru.parse_pdf(pdf_path))`，最后 `src/pipeline.py:171` `shutil.move` 到 `reports_markdown_path/{pdf_path.stem}.md`。
+- `src/pipeline.py:332–372` `Pipeline.parse_pdf_reports_mineru(force=False)`（MinerU 批量路径）：解析前先 `src/pipeline.py:359` `pdf_mineru.check_credentials()` 做只读预检，再对每个待解析 PDF 调 `src/pipeline.py:366` `pdf_mineru.parse_pdf(pdf_path)`、`src/pipeline.py:368` `shutil.move` 到 `03_reports_markdown`。
+- `src/cli.py:56–73` `@cli.command('export-markdown')` → `src/cli.py:73` `pipeline.export_reports_to_markdown(name)`；`src/cli.py:66` 无参数时遍历 `pdf_reports_dir.glob('*.pdf')`。**这是 `parse_pdf` 经 CLI 的实际调用链**（`docs/pipeline_analysis_report.md` 的「路径 A/B」与 CLI 覆盖表有对应描述）；另一条是上一行的 `parse_pdf_reports_mineru`（由 `src/cli.py:44` `pipeline.parse_pdf_reports()` 间接进入）。
 - `src/parsing/mineru_parser.py:385` `__main__` 自测直接调 `parse_pdf`。
-- 除 `check_credentials`（`src/pipeline.py:346` 直接调用）外，其余函数（`apply_upload_urls` / `upload_file` / `wait_for_batch` / `unzip_file` / `_ordered_results` / `get_page_count` / `_split_pdf_by_pages` / `_check_response` / `_auth_header` / `_is_credential_error` / `_credential_error_message` / `download_and_extract` / `_page_offset_from_name` / `_page_blocks_from_content_list` / `_inject_page_markers`）**没有模块外调用点**，全部只经 `parse_pdf` 串联。
+- 除 `check_credentials`（`src/pipeline.py:359` 直接调用）外，其余函数（`apply_upload_urls` / `upload_file` / `wait_for_batch` / `unzip_file` / `_ordered_results` / `get_page_count` / `_split_pdf_by_pages` / `_check_response` / `_auth_header` / `_is_credential_error` / `_credential_error_message` / `download_and_extract` / `_page_offset_from_name` / `_page_blocks_from_content_list` / `_inject_page_markers`）**没有模块外调用点**，全部只经 `parse_pdf` 串联。
 
 下游（它调用谁）：
 
@@ -330,16 +330,16 @@ pdf_reports/*.pdf ──► parse_pdf(320)
 - `src/parsing/mineru_parser.py:354–355` 是最后一道防线，但**它只校验 `full_zip_url` 非空，不校验 `state`**：轮询返回的全部结果理论上都是 `done`（failed 已在 `src/parsing/mineru_parser.py:185–188` 拦截），因此这个不校验目前无害，但它把「状态正确」这一前提完全外包给了 `wait_for_batch`。
 - `src/parsing/mineru_parser.py:239–241` **回退策略是「全量替换」**：只要有任意一个 `data_id` 匹配不上，就整体改用 `file_name` 匹配。若 MinerU 返回的 `file_name` 与提交的 `name` 存在任何裁剪/重命名（例如对 `报告.p201-400.pdf` 做了处理），回退会静默返回一片 `None`，最终以「结果不完整」的形式暴露。
 - `src/parsing/mineru_parser.py:360` 硬依赖 zip 内布局：**`full.md` 必须在解压根目录**。MinerU 若把 `full.md` 放进子目录（或改名为 `full.md` 之外的名字），会在 `src/parsing/mineru_parser.py:361–362` 直接抛 `解析产物缺少 full.md`。
-- `src/parsing/mineru_parser.py:215–216` **无 zip-slip 防护**：`extractall` 未过滤 `../` 条目。当前 zip 来源是 MinerU 官方接口，风险可接受，但这是「信任上游」的隐式假设。
+- `src/parsing/mineru_parser.py:214–215` **无 zip-slip 防护**：`extractall` 未过滤 `../` 条目。当前 zip 来源是 MinerU 官方接口，风险可接受，但这是「信任上游」的隐式假设。
 - `src/parsing/mineru_parser.py:202`、`209–211` `unzip_file` 的 `extract_dir` 参数在仓库内无任何调用方使用，属预留/死参数。
 - `src/parsing/mineru_parser.py:31` `api_key` **在模块导入时求值**：若 `.env` 在进程启动后才写入、或 key 被轮换，已 import 的模块不会重新读取，`_auth_header` 会一直用旧值（甚至空值直接抛 `RuntimeError`）。`check_credentials`（77）同样只读模块级 `api_key`，不会帮你重载 `.env`。
-- `src/parsing/mineru_parser.py:49` **产物目录硬编码**：`MINERU_OUTPUT_DIR` 由 `Path(__file__).resolve().parent.parent` 推导，恒为 `<repo>/data/stock_data/mineru_outputs`，**不跟随 `PipelineConfig.root_path`**（`src/pipeline.py:26`）。默认运行下两者恰好一致（`src/cli.py:8–14` `_data_root()` 也返回 `<repo>/data/stock_data`），但一旦用别的 `root_path` 构造 `Pipeline`，PDF 会从新目录取、产物却仍落在旧目录——迁移数据目录时会踩。
+- `src/parsing/mineru_parser.py:49` **产物目录硬编码**：`MINERU_OUTPUT_DIR` 由 `Path(__file__).resolve().parent.parent` 推导，恒为 `<repo>/data/stock_data/mineru_outputs`，**不跟随 `PipelineConfig.root_path`**（`src/pipeline.py:27`）。默认运行下两者恰好一致（`src/cli.py:10–16` `_data_root()` 也返回 `<repo>/data/stock_data`），但一旦用别的 `root_path` 构造 `Pipeline`，PDF 会从新目录取、产物却仍落在旧目录——迁移数据目录时会踩。
 - **无重试/无断点续传**：`apply_upload_urls`、`upload_file`、`download_and_extract` 都是一次性调用，任何一次网络抖动都会让整批（含已上传成功的分片）作废；`parse_pdf` 也没有「已下载分片复用」逻辑，重跑必然重新上传全部文件。
 - **失败残留**：`parse_pdf` 的 `finally`（373–375）只清临时拆分目录，**不清理已经下载的 zip/解压目录**（可能消耗数百 MB）；同时合并 md 只在全部成功后写入（370），所以不会产生半截 markdown。
 - `src/parsing/mineru_parser.py:115` `get_page_count` 对**加密 PDF** 会抛 PyPDF2 异常且未捕获；而 `PdfReader` 解析本身对大文件是 O(全量)，对超大 PDF 会额外吃一次内存/IO。
 - `src/parsing/mineru_parser.py:198` 每 5 秒打印一行进度：3600 秒超时理论上可刷出 700+ 行日志，长任务日志较吵。
 - `src/parsing/mineru_parser.py:359` 下载产物不按 PDF 名隔离，只按 `{batch_id}_{index:03d}`：好处是不会重名，代价是**产物无法从文件名反推来源 PDF**，只能靠 `03_reports_markdown` 里的移动结果。
-- `src/parsing/mineru_parser.py:320` `parse_pdf` **不做凭证预检**：只有 `src/pipeline.py:346` 的批量入口会先调 `check_credentials`；直接调用 `parse_pdf`（`__main__` 自测或 `export_reports_to_markdown`）时，过期 key 要等到 `apply_upload_urls` 才由 `_check_response`（104–105）抛出凭证错误——文案仍指向 .env，但已经晚了一步，前面的拆分与上传准备都白做。
+- `src/parsing/mineru_parser.py:320` `parse_pdf` **不做凭证预检**：只有 `src/pipeline.py:359` 的批量入口会先调 `check_credentials`；直接调用 `parse_pdf`（`__main__` 自测或 `export_reports_to_markdown`）时，过期 key 要等到 `apply_upload_urls` 才由 `_check_response`（104–105）抛出凭证错误——文案仍指向 .env，但已经晚了一步，前面的拆分与上传准备都白做。
 
 ## 7. 最小使用示例
 
@@ -347,7 +347,7 @@ pdf_reports/*.pdf ──► parse_pdf(320)
 
 ```python
 from pathlib import Path
-from src.pdf_mineru import parse_pdf
+from parsing.mineru_parser import parse_pdf
 
 md_path = parse_pdf("data/stock_data/pdf_reports/【财报】中芯国际：中芯国际2024年年度报告.pdf")
 print(md_path)   # → data/stock_data/mineru_outputs/<batch_id>.md
@@ -356,8 +356,8 @@ print(md_path)   # → data/stock_data/mineru_outputs/<batch_id>.md
 命令行自测（默认 PDF 已硬编码，可传参覆盖）：
 
 ```bash
-python -m src.pdf_mineru                                   # 用 385 行处的默认中芯国际年报
-python -m src.pdf_mineru "/abs/path/to/other.pdf"          # 指定 PDF
+python -m src.parsing.mineru_parser                        # 用 385 行处的默认中芯国际年报
+python -m src.parsing.mineru_parser "/abs/path/to/other.pdf"  # 指定 PDF
 ```
 
 走仓库正式入口（含搬运到 `03_reports_markdown`）：
@@ -367,4 +367,4 @@ python main.py export-markdown                             # 遍历 pdf_reports/
 python main.py export-markdown '【财报】中芯国际：中芯国际2024年年度报告.pdf'
 ```
 
-对应调度代码：`src/cli.py:69` → `src/pipeline.py:155`（`parse_pdf`）→ `src/pipeline.py:163`（`shutil.move` 到 `debug_data/03_reports_markdown/{pdf_stem}.md`）。
+对应调度代码：`src/cli.py:73` → `src/pipeline.py:163`（`parse_pdf`）→ `src/pipeline.py:171`（`shutil.move` 到 `debug_data/03_reports_markdown/{pdf_stem}.md`）。
