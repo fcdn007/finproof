@@ -5,6 +5,7 @@ from pathlib import Path
 from retrieval.hybrid import VectorRetriever, HybridRetriever
 from llm.api import APIProcessor
 from knowledge.distillation import DialogueKnowledgeStore
+from observability import traced
 from tqdm import tqdm
 import pandas as pd
 import threading
@@ -141,6 +142,7 @@ class QuestionsProcessor:
         
         return validated_pages
 
+    @traced(run_type="chain", name="qa.answer_one")
     def get_answer_for_company(self, company_name: str, question: str, schema: str) -> dict:
         # 针对单个公司，检索上下文并调用LLM生成答案
         t0 = time.time()
@@ -573,6 +575,7 @@ class QuestionsProcessor:
         """挂载分级记忆管理器（``memory.MemoryManager``）。"""
         self.memory_manager = manager
 
+    @traced(run_type="chain", name="qa.conversation")
     def answer_conversation(
         self,
         question: str,

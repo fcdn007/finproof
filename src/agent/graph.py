@@ -17,6 +17,7 @@ import time
 from typing import Any, Dict, List, Optional, TypedDict
 
 from agent.planner import FinancialAgent
+from observability import traced
 
 MODES = ("auto", "reactive", "deliberative")
 
@@ -98,6 +99,7 @@ class HybridAgent:
         return {"layer": layer, "node": node, "detail": detail, "seconds": round(seconds, 2)}
 
     # ---------- 节点：协调层 ----------
+    @traced(run_type="chain", name="graph.assess")
     def assess(self, state: HybridState) -> Dict[str, Any]:
         mode = state.get("mode") or "auto"
         if mode in ("reactive", "deliberative"):
@@ -127,10 +129,12 @@ class HybridAgent:
             ],
         }
 
+    @traced(run_type="chain", name="graph.route")
     def route(self, state: HybridState) -> str:
         return "deliberative" if state.get("processing_mode") == "deliberative" else "reactive"
 
     # ---------- 节点：反应式 ----------
+    @traced(run_type="chain", name="graph.reactive_node")
     def reactive_node(self, state: HybridState) -> Dict[str, Any]:
         t0 = time.time()
         result = self.reactive.run(
@@ -150,6 +154,7 @@ class HybridAgent:
         }
 
     # ---------- 节点：深思熟虑 ----------
+    @traced(run_type="chain", name="graph.plan")
     def plan(self, state: HybridState) -> Dict[str, Any]:
         t0 = time.time()
         plan = _chat_json(self.client, self.model, PLAN_PROMPT, state["question"])
@@ -167,6 +172,7 @@ class HybridAgent:
             ],
         }
 
+    @traced(run_type="chain", name="graph.execute")
     def execute(self, state: HybridState) -> Dict[str, Any]:
         results: List[Dict[str, Any]] = []
         steps: List[Dict[str, Any]] = []
@@ -196,6 +202,7 @@ class HybridAgent:
             trace.append(self._trace("深思熟虑", f"execute#{index}", goal, time.time() - t0))
         return {"plan": {**(state.get("plan") or {}), "results": results}, "steps": steps, "trace": trace}
 
+    @traced(run_type="chain", name="graph.synthesize")
     def synthesize(self, state: HybridState) -> Dict[str, Any]:
         t0 = time.time()
         results = (state.get("plan") or {}).get("results") or []
@@ -250,6 +257,7 @@ class HybridAgent:
         return g.compile()
 
     # ---------- 对外 ----------
+    @traced(run_type="chain", name="agent.hybrid")
     def run(
         self,
         question: str,

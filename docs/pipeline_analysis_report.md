@@ -654,3 +654,19 @@ print(ans)
 2. 跑一遍 §8 的流程，确认 `parse-pdfs → process-reports → process-questions --config max` 链通。本次已用 MinerU 重新解析 9 份 PDF（含 222 页年报拆片）、重建 352 个 chunk 与向量库，问答 **5/5 全部成功**（qwen-plus；qwen-turbo 当时被限流，见 6.13）。
 3. 需要切换表格序列化时用 `process-reports --config ser_tab`（先跑 `serialize-tables`），注意其建库目录是 `databases_ser_tab/`，与 `max` 的 `databases/` 隔离。
 4. 历史 review 问题已全部闭环（§6 各项均标 ✅，6.13 为环境配额问题）。另注一处未触发隐患：`full_context=True` 时 `VectorRetriever.retrieve_all`（`src/retrieval/hybrid.py:296`）仍按 Docling 的 `content.pages` 读取，对 markdown 分块产物会 KeyError——当前三个 config 均未启用 `full_context`，本次未动。
+
+### 6.30 ✅ 可观测性：把每次问答送进 LangSmith Tracing
+
+`src/observability/tracing.py`（94 行）提供可关的 `@traced` 装饰器、`init_tracing()`、`trace_llm_usage()`；
+开启条件 = `LANGSMITH_API_KEY` 非空 **且** `LANGCHAIN_TRACING_V2=true`，CLI 的 `--trace` 可临时打开。
+
+接入点（`grep -n "@traced" src/`）：`pipeline.{answer_single_question,answer_conversation,ask_agent}`、
+`qa.{answer_one,conversation}`（chain）、`retriever.hybrid`（retriever）、`rerank.documents`（chain）、
+`llm.chat / llm.api / llm.rerank`（llm，附 token 用量）、`tool.*`（7 个 tool）、
+`agent.hybrid` 与 `graph.assess/route/reactive_node/plan/execute/synthesize`、`agent.react`（openai 客户端用
+`wrap_openai` 包装，LLM 调用自动成 run）。
+
+实测（项目 `ragcy-prod`）：
+- agent 路径 `pipeline.ask_agent → agent.hybrid → LangGraph → assess/route → reactive_node → agent.react → tool.list_knowledge_base`，根 run 7.36s / 6768 tokens，LLM 两跳 5.00s(4926 tokens) + 1.86s(1842 tokens)。
+- QA 路径 `pipeline.answer_single_question → qa.answer_one → llm.api`，15.07s / 15899 tokens。
+- 关闭时所有装饰器退化为直接调用，只多一次 `os.getenv`。

@@ -17,6 +17,8 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from observability import traced, trace_llm_usage
+
 from dotenv import load_dotenv
 
 _ENV_LOADED = False
@@ -82,6 +84,7 @@ def extract_json_object(text: str):
     return None
 
 
+@traced(run_type="llm", name="llm.chat")
 def chat(
     messages: List[Dict[str, str]],
     model: Optional[str] = None,
@@ -119,9 +122,20 @@ def chat(
         status = getattr(response, "status_code", None)
         if status == 200:
             try:
-                return response.output.choices[0].message.content
+                text = response.output.choices[0].message.content
             except (AttributeError, IndexError, KeyError) as exc:
                 raise RuntimeError(f"DashScope 返回结构异常：{response}") from exc
+            usage = getattr(response, "usage", None)
+            if usage is not None:  # 给 LangSmith 的 Cost & Tokens 图表提供用量
+                try:
+                    trace_llm_usage(
+                        getattr(usage, "input_tokens", 0) or 0,
+                        getattr(usage, "output_tokens", 0) or 0,
+                        model,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            return text
         if status == 429 or (isinstance(status, int) and status >= 500):
             last_response = response
             time.sleep(base_delay * (2 ** attempt))

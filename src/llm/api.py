@@ -2,6 +2,7 @@ import os
 import json
 from dotenv import load_dotenv
 from typing import Union, List, Dict, Type, Optional, Literal
+from observability import traced, trace_llm_usage
 from openai import OpenAI
 import asyncio
 from llm.parallel import process_api_requests_from_file
@@ -677,6 +678,7 @@ class BaseDashscopeProcessor:
         dashscope.api_key = os.getenv("DASHSCOPE_API_KEY")
         self.default_model = 'qwen-plus'
 
+    @traced(run_type="llm", name="llm.api")
     def send_message(
         self,
         model="qwen-plus",
@@ -722,6 +724,9 @@ class BaseDashscopeProcessor:
             content = str(response)
         # 增加 response_data 属性，保证接口一致性
         self.response_data = {"model": model, "input_tokens": response.usage.input_tokens if hasattr(response, 'usage') and hasattr(response.usage, 'input_tokens') else None, "output_tokens": response.usage.output_tokens if hasattr(response, 'usage') and hasattr(response.usage, 'output_tokens') else None}
+        _u = self.response_data
+        if _u.get("input_tokens") or _u.get("output_tokens"):
+            trace_llm_usage(_u.get("input_tokens") or 0, _u.get("output_tokens") or 0, model)
         print('content=', content)
         
         # 尝试解析 content 为 JSON，如果是结构化响应

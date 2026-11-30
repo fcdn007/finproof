@@ -17,6 +17,7 @@ from parsing.parsed_merger import PageTextPreparation
 from chunking.splitter import TextSplitter
 from indexing.ingestion import VectorDBIngestor
 from indexing.ingestion import BM25Ingestor
+from observability import traced
 from qa.processor import QuestionsProcessor
 from tables.serializer import TableSerializer
 
@@ -592,6 +593,7 @@ class Pipeline:
             dialogue_knowledge_path=self.paths.dialogue_knowledge_path,
         )
 
+    @traced(run_type="chain", name="pipeline.answer_conversation")
     def answer_conversation(
         self,
         question: str,
@@ -609,6 +611,7 @@ class Pipeline:
             question, session_id=session_id, kind=kind, company=None
         )
 
+    @traced(run_type="chain", name="pipeline.ask_agent")
     def ask_agent(
         self,
         question: str,
@@ -635,6 +638,7 @@ class Pipeline:
         agent = HybridAgent(self, model=model, max_steps=max_steps, memory=manager)
         return agent.run(question, session_id=session_id, mode=mode, on_step=on_step)
 
+    @traced(run_type="chain", name="pipeline.answer_single_question")
     def answer_single_question(self, question: str, kind: str = "string"):
         """
         单条问题即时推理，返回结构化答案（dict）。

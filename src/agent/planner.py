@@ -12,6 +12,8 @@ import os
 import time
 from typing import Any, Callable, Dict, List, Optional
 
+from observability import traced, tracing_enabled
+
 COMPATIBLE_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DEFAULT_AGENT_MODEL = os.getenv("DASHSCOPE_CHAT_MODEL") or "qwen-plus"
 
@@ -61,7 +63,16 @@ class FinancialAgent:
             api_key = os.getenv("DASHSCOPE_API_KEY")
             if not api_key:
                 raise RuntimeError("未配置 DASHSCOPE_API_KEY，请在项目根目录的 .env 中添加该键")
-            self._client = OpenAI(base_url=COMPATIBLE_BASE_URL, api_key=api_key, timeout=180)
+            client = OpenAI(base_url=COMPATIBLE_BASE_URL, api_key=api_key, timeout=180)
+            # 开启追踪时用 langsmith 包装，LLM 调用的模型名/token 用量才会出现在 Tracing 里
+            if tracing_enabled():
+                try:
+                    from langsmith.wrappers import wrap_openai
+
+                    client = wrap_openai(client, chat_name="llm.agent")
+                except Exception:  # noqa: BLE001 - 打点失败不影响主流程
+                    pass
+            self._client = client
         return self._client
 
     def _system_messages(self, session_id: str, question: str) -> List[Dict[str, str]]:
@@ -96,6 +107,7 @@ class FinancialAgent:
         return messages
 
     # ---------- 主流程 ----------
+    @traced(run_type="chain", name="agent.react")
     def run(
         self,
         question: str,

@@ -3,6 +3,7 @@ import logging
 from typing import List, Tuple, Dict, Optional, Union
 from rank_bm25 import BM25Okapi
 from indexing.tokenization import tokenize_for_bm25
+from observability import traced
 import pickle
 from pathlib import Path
 import faiss
@@ -77,6 +78,7 @@ class BM25Retriever:
                 matches.append(doc)
         return matches
 
+    @traced(run_type="retriever", name="retriever.hybrid")
     def retrieve_by_company_name(self, company_name: str, query: str, top_n: int = 3, return_parent_pages: bool = False) -> List[Dict]:
         # 按公司名检索相关文本块，返回BM25分数最高的top_n个块
         # 检索该公司名下所有报告，跨报告合并后按分数取全局 top_n

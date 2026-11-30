@@ -5,6 +5,7 @@ import re
 import time
 from dotenv import load_dotenv
 from openai import OpenAI
+from observability import traced
 import requests
 from llm import prompts as prompts
 from concurrent.futures import ThreadPoolExecutor
@@ -146,6 +147,7 @@ class LLMReranker:
         else:
             raise ValueError(f"不支持的 LLM provider: {self.provider}")
     
+    @traced(run_type="llm", name="llm.rerank")
     def _dashscope_chat(self, messages, retries: int = 4, base_delay: float = 2.0) -> str:
         """调用 dashscope qwen 模型，返回 assistant 文本。
 
@@ -278,6 +280,7 @@ class LLMReranker:
         else:
             raise ValueError(f"不支持的 LLM provider: {self.provider}")
 
+    @traced(run_type="chain", name="rerank.documents")
     def rerank_documents(self, query: str, documents: list, documents_batch_size: int = 4, llm_weight: float = 0.7):
         """
         对多个文档分批重排（dashscope 下按 max_workers=1 串行调用，避免 QPS 超限）。

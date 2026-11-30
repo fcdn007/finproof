@@ -9,6 +9,20 @@ from chunking.doc2query import augment_reports_dir
 from knowledge.versioning import ChunkVersionManager
 
 
+def _maybe_trace(flag):
+    """--trace 打开 LangSmith 上报；--no-trace 显式关闭；不传则跟随 .env。"""
+    from observability import init_tracing, tracing_enabled
+    import os
+
+    if flag is False:
+        os.environ["LANGCHAIN_TRACING_V2"] = "false"
+        return False
+    enabled = init_tracing(force=bool(flag))
+    if enabled:
+        click.echo(f"[trace] LangSmith 追踪已开启 → 项目 {os.getenv('LANGSMITH_PROJECT')}")
+    return enabled
+
+
 def _data_root() -> Path:
     """数据集根目录：subset.csv / questions.json / pdf_reports 所在目录。
 
@@ -121,8 +135,11 @@ def process_reports(config, force, doc2query):
 @click.option('--force', is_flag=True, help='强制重建数据库（默认检测到已存在就跳过）')
 @click.option('--doc2query', is_flag=True, help='BM25 使用 Doc2Query「原文+问题」增强索引（需先跑 doc2query 命令）')
 @click.option('--dialogue-knowledge', is_flag=True, help='把对话知识沉淀注入 rag_context（需先跑 distill-dialogue）')
-def process_questions(config, model, force, doc2query, dialogue_knowledge):
+@click.option('--trace/--no-trace', default=None,
+              help='把本次调用上报 LangSmith Tracing（默认跟随 .env 的 LANGCHAIN_TRACING_V2）')
+def process_questions(config, model, force, doc2query, dialogue_knowledge, trace):
     """Process questions using the pipeline."""
+    _maybe_trace(trace)
     root_path = _data_root()
     run_config = configs[config]
     if model:
@@ -431,9 +448,12 @@ def memory_msg(session_id, msg_id, backend):
 @click.option('--long-term-k', default=3, show_default=True, help='每轮从长期记忆召回几条')
 @click.option('--memory-backend', type=click.Choice(['auto', 'es', 'sqlite']), default="auto", show_default=True)
 @click.option('--no-summary', is_flag=True, help='关闭溢出摘要（用抽取式摘要，不调 LLM）')
-def chat(session_id, company, kind, max_turns, max_tokens, long_term_k, memory_backend, no_summary):
+@click.option('--trace/--no-trace', default=None,
+              help='把本次调用上报 LangSmith Tracing（默认跟随 .env 的 LANGCHAIN_TRACING_V2）')
+def chat(session_id, company, kind, max_turns, max_tokens, long_term_k, memory_backend, no_summary, trace):
     """进入交互式多轮对话（短期窗口 + 长期记忆）。输入 exit / quit 退出。"""
     from memory import MemoryManager
+    _maybe_trace(trace)
 
     memory = MemoryManager(
         prefer=memory_backend,
@@ -540,9 +560,12 @@ def eval_run(eval_set_path, config_names, top_k, with_rerank, langsmith, ls_expe
 @click.option('--memory-backend', type=click.Choice(['auto', 'es', 'sqlite']), default="auto", show_default=True)
 @click.option('--mode', type=click.Choice(['auto', 'reactive', 'deliberative']), default="auto", show_default=True,
               help='auto=协调层动态路由；reactive=强制即时响应；deliberative=强制多步研究与汇总')
-def agent_cmd(question, session_id, model, max_steps, memory_backend, mode):
+@click.option('--trace/--no-trace', default=None,
+              help='把本次调用上报 LangSmith Tracing（默认跟随 .env 的 LANGCHAIN_TRACING_V2）')
+def agent_cmd(question, session_id, model, max_steps, memory_backend, mode, trace):
     """Agent 模式提问（三层混合智能体：反应式 / 协调层 / 深思熟虑）。"""
     from memory import MemoryManager
+    _maybe_trace(trace)
 
     memory = MemoryManager(prefer=memory_backend)
     pipeline = Pipeline(_data_root(), run_config=configs['max'])

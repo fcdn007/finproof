@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from observability import traced
+
 MAX_TOOL_CHARS = 6000  # 单个工具结果回填给 LLM 的最大字符数，防止撑爆上下文
 
 
@@ -88,6 +90,7 @@ class ToolBox:
         return result
 
     # ---------- 工具实现 ----------
+    @traced(run_type="tool", name="tool.search_reports")
     def search_reports(self, query: str, company: str = "", top_k: int = 5) -> str:
         company = company or self._pick_company(query) or ""
         if not company:
@@ -107,6 +110,7 @@ class ToolBox:
             )
         return _dump({"company": company, "query": query, "hits": chunks})
 
+    @traced(run_type="tool", name="tool.answer_question")
     def answer_question(self, question: str, kind: str = "string", company: str = "") -> str:
         q = f"{company} {question}" if company and company not in question else question
         answer = self.pipeline.answer_single_question(q, kind=kind)
@@ -119,6 +123,7 @@ class ToolBox:
             }
         )
 
+    @traced(run_type="tool", name="tool.compare_companies")
     def compare_companies(self, question: str) -> str:
         answer = self.pipeline.answer_single_question(question, kind="string")
         return _dump(
@@ -129,6 +134,7 @@ class ToolBox:
             }
         )
 
+    @traced(run_type="tool", name="tool.list_knowledge_base")
     def list_knowledge_base(self) -> str:
         databases = self.pipeline.check_databases()
         reports = {}
@@ -139,6 +145,7 @@ class ToolBox:
             reports[company] = {"chunks": len(chunks), "reports": files}
         return _dump({"databases": databases, "companies": reports})
 
+    @traced(run_type="tool", name="tool.recall_memory")
     def recall_memory(self, query: str = "", top_k: int = 3, msg_id: str = "") -> str:
         if self.memory is None:
             return _dump({"error": "本次会话未启用长期记忆"})
@@ -164,6 +171,7 @@ class ToolBox:
             }
         )
 
+    @traced(run_type="tool", name="tool.read_skill")
     def read_skill(self, name: str) -> str:
         """取出历史会话沉淀的核对方法（Skill），按步骤执行。"""
         from memory.skill import load_skill
@@ -181,6 +189,7 @@ class ToolBox:
             }
         )
 
+    @traced(run_type="tool", name="tool.knowledge_health")
     def knowledge_health(self, max_chunks: int = 20) -> str:
         from knowledge.health import KnowledgeBaseHealthChecker, load_chunks
 
