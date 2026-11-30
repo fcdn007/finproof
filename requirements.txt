@@ -21,6 +21,7 @@ pandas==2.2.3
 faiss-cpu==1.9.0.post1
 langchain>=1.0.0
 langchain-text-splitters>=1.0.0
+langgraph>=1.0.0   # -> src/agent/graph.py（三层混合智能体的状态图编排）
 json_repair==0.35.0
 google-ai-generativelanguage==0.6.15
 google-api-core==2.24.1
