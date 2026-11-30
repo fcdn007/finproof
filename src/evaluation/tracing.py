@@ -4,10 +4,11 @@
 ``create_dataset`` + ``evaluate``。那套依赖云端账号与 ``LANGSMITH_API_KEY``，
 所以这里做成「有就上传，没有就跳过」：本地指标报告始终是第一产出。
 
-启用条件（两者都要）：
+启用条件：
 
-- ``LANGSMITH_API_KEY`` 已配置
-- ``LANGCHAIN_TRACING_V2=true``（与参考实现一致；只配 key 时用 ``--force-upload`` 也能传）
+- 命令行显式传 ``--langsmith``（等价于 ``push_eval_report(..., force=True)``）：
+  只要求 ``LANGSMITH_API_KEY`` 已配置；
+- 或代码里不传 force 时，需要 ``LANGSMITH_API_KEY`` **且** ``LANGCHAIN_TRACING_V2=true``。
 """
 
 from __future__ import annotations

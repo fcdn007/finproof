@@ -242,6 +242,8 @@ python main.py memory msg demo msg-002                # 按编号取回完整原
 python main.py agent "中芯国际2024年毛利率是多少？" --session demo --mode auto
 python main.py eval build --sample 150
 python main.py eval run --config bm25 --config hybrid
+# 显式 --langsmith 即视为要上传：只需 LANGSMITH_API_KEY（不需要 LANGCHAIN_TRACING_V2）
+python main.py eval run --eval-set data/stock_data/evaluation/eval_set_40.json --langsmith
 ```
 
 `skill list` 的典型输出：

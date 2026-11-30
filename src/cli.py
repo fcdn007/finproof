@@ -521,7 +521,8 @@ def eval_run(eval_set_path, config_names, top_k, with_rerank, langsmith):
     click.echo(f"报告：{paths['markdown']}")
     click.echo(f"数据：{paths['json']}")
     if langsmith:
-        push_eval_report(report)
+        # 显式传 --langsmith 即视为用户要上传：不再要求额外设置 LANGCHAIN_TRACING_V2
+        push_eval_report(report, force=True)
 
 
 @cli.command('agent')

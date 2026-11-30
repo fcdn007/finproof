@@ -9,7 +9,7 @@
 一个**可选旁路**：本地 `EvalRunner` 报告已经落盘后，若环境满足「有 key + 开了 tracing」，就把评测样本写成 LangSmith dataset + examples；否则打印一行「跳过」并返回 `None`，绝不阻塞本地流程。
 
 ```
-条件：LANGSMITH_API_KEY 非空 且 LANGCHAIN_TRACING_V2=="true"
+条件：`force=True`（CLI 的 `--langsmith`）只需 LANGSMITH_API_KEY；否则需 LANGSMITH_API_KEY 且 LANGCHAIN_TRACING_V2=="true"
                        │
         ┌──────────────┴──────────────┐
      False                          True / force=True
@@ -82,7 +82,7 @@ return Client()
 
 执行顺序：
 
-1. **开关检查**（`:49–53`）：`not force and not langsmith_enabled()` → 打印 `[langsmith] 未启用（需要 LANGSMITH_API_KEY 且 LANGCHAIN_TRACING_V2=true），跳过上报。`，返回 `None`。**不抛异常**，CLI 的 `--langsmith` 因此在没配置时也是安全的。
+1. **开关检查**（`:49–53`）：`not force and not langsmith_enabled()` → 打印 `[langsmith] 未启用（需要 LANGSMITH_API_KEY 且 LANGCHAIN_TRACING_V2=true），跳过上报。`，返回 `None`。**不抛异常**（返回 `None`）。注意：CLI 的 `--langsmith` 传的是 `force=True`，会跳过这个开关，缺 key 时由 `Client()` 直接报错——显式传参即显式要求上传。
 2. `_client()`（`:55`）。
 3. 数据集名：`dataset_name or f"{DATASET_PREFIX}-{report['generated_at'][:10]}"`（`:56`）→ 如 `ragcy-retrieval-eval-2026-11-30`，按天分组。
 4. `create_dataset(dataset_name=name, description="RAG-cy 检索效果评测集")`（`:58`）；任何异常都当作「可能已存在」，`list_datasets(dataset_name=name)` 查同名（`:60`），查到就复用 `datasets[0]`，查不到把原异常重新抛出（`:61–62`）。
