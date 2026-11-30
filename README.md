@@ -1,5 +1,7 @@
 # RAG-cy · 企业级财报智能问答系统
 
+> 仓库：<https://github.com/fcdn007/RAG-cy>　克隆：`git clone https://github.com/fcdn007/RAG-cy.git`
+
 面向 A 股／港股财报与券商研报的检索增强问答系统：把本地 PDF 解析成 Markdown，按公司建混合索引
 （BM25 + 向量，RRF 融合），用 LLM 重排后交给「分题型」的 Prompt 生成带页码引用的答案；
 在此之上提供 **Agent 自主规划**、**分级记忆**、**方法库（Skill）**、**知识库运维**与**自动化评估**。
