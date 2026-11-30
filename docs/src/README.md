@@ -41,7 +41,7 @@
 | `src/evaluation/metrics.py` | 105 | 检索指标：Hit@k / MRR / NDCG / Recall，页码级对齐 | [evaluation/metrics.md](evaluation/metrics.md) |
 | `src/evaluation/dataset.py` | 138 | 评估集构建：从 Doc2Query 问题分层抽样，gold 用 `(sha1, page)` | [evaluation/dataset.md](evaluation/dataset.md) |
 | `src/evaluation/runner.py` | 196 | 评估执行器：6 种检索配置对比，产出 Markdown + JSON 报告 | [evaluation/runner.md](evaluation/runner.md) |
-| `src/evaluation/tracing.py` | 78 | 可选 LangSmith 上报（未配置时静默跳过） | [evaluation/tracing.md](evaluation/tracing.md) |
+| `src/evaluation/tracing.py` | 193 | 可选 LangSmith 上报：数据集幂等写入 + 实验回传（未配置时静默跳过） | [evaluation/tracing.md](evaluation/tracing.md) |
 | `src/agent/tools.py` | 304 | Agent 工具集：7 个知识库工具，包装成 function-calling schema | [agent/tools.md](agent/tools.md) |
 | `src/agent/planner.py` | 208 | 反应式 ReAct 循环：DashScope 兼容模式 function calling，多步取证 + 失败重试 + 记忆与方法清单注入 | [agent/planner.md](agent/planner.md) |
 | `src/agent/graph.py` | 286 | **三层混合智能体**：协调层路由 + 反应式快答 + 深思熟虑（拆子任务 → 逐个取证 → 汇总报告），LangGraph 编排 | [agent/graph.md](agent/graph.md) |

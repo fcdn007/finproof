@@ -390,7 +390,7 @@ token 账本：第 2 轮 `tokens_naive=33 / tokens_injected=24`，省 27%（`Mem
 
 ### 6.24 ✅（本次新增）自动化评估流水线：Hit Rate / MRR 怎么算、以及一个反直觉结论
 
-评估链路：`eval build` 从每个 chunk 的 `generated_questions` 抽问题、用 `content.pages` 把页码映射成 `sha1` 作 gold → `eval run` 对多种检索配置跑同一批题 → `metrics.py` 算 **Hit@1/3/5/10、MRR、NDCG@10、Recall@10**（页码级二值相关性，`page_key = (sha1, page)`）。报告是 Markdown 汇总表 + 「相对基线差值」表，落 `data/stock_data/evaluation/reports/`；配好 `LANGSMITH_API_KEY` + `LANGCHAIN_TRACING_V2=true` 时 `tracing.py` 还会把结果推进 LangSmith（未配置则静默跳过）。
+评估链路：`eval build` 从每个 chunk 的 `generated_questions` 抽问题、用 `content.pages` 把页码映射成 `sha1` 作 gold → `eval run` 对多种检索配置跑同一批题 → `metrics.py` 算 **Hit@1/3/5/10、MRR、NDCG@10、Recall@10**（页码级二值相关性，`page_key = (sha1, page)`）。报告是 Markdown 汇总表 + 「相对基线差值」表，落 `data/stock_data/evaluation/reports/`；配好 `LANGSMITH_API_KEY` + `LANGCHAIN_TRACING_V2=true` 时 `tracing.py` 还会把结果推进 LangSmith：`push_eval_report` 按 `question` 去重写数据集、`push_experiment` 用 `langsmith.evaluate` 回传 `hit@1/@3/@5/mrr` 四个 feedback（未配置则静默跳过）。
 
 **口径必须先说清**：这份 gold 的问题由 LLM 依据该 chunk 生成，词面天然与来源 chunk 重叠，所以绝对分数偏高、且**不利于向量/混合检索**。40 条评估集实测（`top_k=10`）：
 
@@ -657,7 +657,7 @@ print(ans)
 
 ### 6.30 ✅ 可观测性：把每次问答送进 LangSmith Tracing
 
-`src/observability/tracing.py`（94 行）提供可关的 `@traced` 装饰器、`init_tracing()`、`trace_llm_usage()`；
+`src/observability/tracing.py`（98 行）提供可关的 `@traced` 装饰器、`init_tracing()`、`trace_llm_usage()`；投递目标固定为 `LANGSMITH_PROJECT`（不使用 SDK 的 agent 地址，两者同设会被静默放弃上报）；
 开启条件 = `LANGSMITH_API_KEY` 非空 **且** `LANGCHAIN_TRACING_V2=true`，CLI 的 `--trace` 可临时打开。
 
 接入点（`grep -n "@traced" src/`）：`pipeline.{answer_single_question,answer_conversation,ask_agent}`、

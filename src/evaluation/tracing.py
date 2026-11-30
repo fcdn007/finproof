@@ -66,17 +66,33 @@ def push_eval_report(
         dataset = datasets[0]
 
     # 样本复用第一套配置的逐条结果（各配置样本集相同）
+    # 同一份评测集反复上报时只补新增，避免把数据集撑成 40→80→120 的重复样本
+    existing = set()
+    try:
+        for ex in client.list_examples(dataset_id=dataset.id, limit=None):
+            q = (ex.inputs or {}).get("question")
+            if q:
+                existing.add(q)
+    except Exception:  # noqa: BLE001 - 读不到就退回全量写入
+        existing = set()
+
     first = next(iter(report["configs"].values()))
+    created = skipped = 0
     for sample in first["samples"]:
+        if sample["question"] in existing:
+            skipped += 1
+            continue
         client.create_example(
             dataset_id=dataset.id,
             inputs={"question": sample["question"]},
             outputs={"gold_sha1": sample["gold"][0], "gold_page": sample["gold"][1]},
         )
+        created += 1
+    print(f"[langsmith] 样本写入：新增 {created} 条，已存在跳过 {skipped} 条（数据集当前 {len(existing) + created} 条）")
 
     for config_name, block in report["configs"].items():
         metrics = block["metrics"]
-        print(f"[langsmith] 数据集 {name} 已创建；配置 {config_name} 指标：{metrics}")
+        print(f"[langsmith] 配置 {config_name} 指标：{metrics}")
     print(f"[langsmith] 数据集名：{name}（数据集 id={dataset.id}）")
     return name
 
