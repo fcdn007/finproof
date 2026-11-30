@@ -1,7 +1,7 @@
 # `src/` 模块文档索引
 
 > 面向：第一次接触本仓库、或要改动 `src/` 下某个模块的开发者。
-> 覆盖：`src/` 下全部 32 个功能模块（另有 13 个 `__init__.py`），共 45 个 Python 文件 / 11242 行，每个模块一份独立分析文档（33 份，含 `__init__.md`）+ 1 份索引（本文件），共 34 份。
+> 覆盖：`src/` 下全部 32 个功能模块（另有 13 个 `__init__.py`），共 45 个 Python 文件 / 11182 行，每个模块一份独立分析文档（33 份，含 `__init__.md`）+ 1 份索引（本文件），共 34 份。
 > 最后更新：2026-11-30（全量复核：按当前源码逐份校对符号表与行号；新增 `memory/skill.py` 与 `agent/` / `evaluation/` / `memory/` 文档）
 
 本目录是「一个脚本一个 md」的产物：每份文档只讲一个模块，骨架统一为
@@ -25,7 +25,7 @@
 | `src/indexing/tokenization.py` | 36 | BM25 中文友好分词（CJK 重叠二元组），索引/查询共用 | [indexing/tokenization.md](indexing/tokenization.md) |
 | `src/retrieval/hybrid.py` | 480 | 混合检索：向量 / BM25 双路召回 + 召回放大 + RRF 融合 + 父页面补全 | [retrieval/hybrid.md](retrieval/hybrid.md) |
 | `src/retrieval/reranking.py` | 385 | 检索结果重排：LLM 打分（JSON 解析 + 兜底）+ distance 归一化加权 | [retrieval/reranking.md](retrieval/reranking.md) |
-| `src/observability/tracing.py` | 151 | LangSmith 链路追踪：可关的 `@traced` 装饰器 + `init_tracing` + token 用量上报 | [observability/tracing.md](observability/tracing.md) |
+| `src/observability/tracing.py` | 98 | LangSmith 链路追踪：可关的 `@traced` 装饰器 + `init_tracing` + token 用量上报 | [observability/tracing.md](observability/tracing.md) |
 | `src/qa/processor.py` | 654 | 问答主循环：检索 → 分题型生成 → 页码校验 → 落盘；多轮入口 `answer_conversation` | [qa/processor.md](qa/processor.md) |
 | `src/llm/client.py` | 145 | 公共底座：DashScope `chat()` / `chat_json()` + `extract_json_object()` + 幂等 `ensure_env()` | [llm/client.md](llm/client.md) |
 | `src/llm/api.py` | 751 | OpenAI 同步 / 异步批量请求封装（问答与序列化的底层调用） | [llm/api.md](llm/api.md) |
