@@ -24,9 +24,14 @@ function useTicker(active: boolean) {
 }
 
 export function TracePanel({ trace, tools, running, findings }: Props) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!!running);
   const [openFinding, setOpenFinding] = useState<number | null>(null);
   const tick = useTicker(!!running);
+
+  // 长任务一开始就展开，用户能看到每一步；跑完保持当时的展开状态。
+  useEffect(() => {
+    if (running) setOpen(true);
+  }, [running]);
   if (!trace.length && !tools.length) return null;
 
   const failed = tools.filter((t) => t.error).length;

@@ -241,6 +241,10 @@ question + session_id + mode
 
 ## 6. 注意事项 / 坑
 
+**6.0b 流式分支里 `state = self.assess(state)` 会丢字段**
+
+`run_stream()` 里的 `state` 是普通 dict，不像 LangGraph 的 `invoke()` 会把节点返回值**合并**进状态。`assess` 只返回 `processing_mode / query_type / reason / trace`，若整体替换就会把 `question`、`session_id` 丢掉，`plan` 节点随后 `state["question"]` 直接 `KeyError: 'question'`。手动模式不走 `assess`，所以当时只有 `mode=auto` 会炸。正确写法是 `state.update(self.assess(state))`（`src/agent/graph.py:267`）。
+
 **6.0 长任务的「看起来卡住」：子任务工具事件透传 + 前端计时**
 
 深思熟虑模式下 `execute` 节点原先用 `self.reactive.run()` 同步跑子任务（每个 100–130 秒），期间只有「开始/完成」两条 trace，UI 看上去是死的。现在 `execute` 改用 `self.reactive.run_stream(...)` 并**转发它的 `tool` 事件**（`subtask` 字段标记归属），子答案正文仍不转发（避免污染最终报告）；`done` 载荷新增 `findings: [{goal, answer}]`，前端轨迹面板可逐条展开子任务结论。前端 `Trace.tsx` 在 `running` 时以 1 秒粒度自增计时，并显示当前正在跑的工具名。

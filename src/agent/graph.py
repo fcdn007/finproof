@@ -262,7 +262,9 @@ class HybridAgent:
         t0 = _time.time()
         state: Dict[str, Any] = {"question": question, "session_id": session_id, "mode": mode}
         if mode == "auto":
-            state = self.assess(state)  # type: ignore[assignment]
+            # 注意：node 只返回自己产出的键，这里是普通 dict（不是 LangGraph 的合并语义），
+            # 必须 update 而不是整体替换，否则 question / session_id 会被丢掉。
+            state.update(self.assess(state))  # type: ignore[arg-type]
             traces.extend(state.get("trace") or [])
         else:
             state["processing_mode"] = "deliberative" if mode == "deliberative" else "reactive"

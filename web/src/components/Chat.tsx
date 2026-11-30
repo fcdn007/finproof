@@ -254,6 +254,8 @@ export function Chat() {
                             <Answer text={t.answer} references={t.references} />
                             {t.streaming && <span className="caret" />}
                           </>
+                        ) : t.streaming ? (
+                          <LiveStatus turn={t} />
                         ) : (
                           <div className="space-y-2 pt-1">
                             <div className="h-3 w-40 rounded shimmer" />
@@ -437,5 +439,47 @@ function ModeBadge({ auto, current }: { auto: boolean; current: { label: string;
       <Icon size={10} className="text-teal-300" />
       手动 · {current?.label ?? "反应式"}
     </>
+  );
+}
+
+
+/** 深思熟虑等长任务在出正文之前，先把「正在做什么」写在一行里，避免只看到空白。 */
+function LiveStatus({ turn }: { turn: AssistantTurn }) {
+  const [sec, setSec] = useState(0);
+  useEffect(() => {
+    const started = Date.now();
+    const id = setInterval(() => setSec(Math.round((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const lastTool = turn.tools[turn.tools.length - 1];
+  const lastTrace = turn.trace[turn.trace.length - 1];
+  const running = lastTool && lastTool.status === "start";
+  const label = running
+    ? `正在调用 ${lastTool!.name}`
+    : lastTrace
+    ? String(lastTrace.label).replace(/^完成：/, "")
+    : "正在分析问题";
+
+  const done = turn.trace.filter((x) => x.node?.startsWith("execute")).length;
+
+  return (
+    <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-2.5">
+      <div className="flex items-center gap-2 text-[12.5px] text-slate-300">
+        <span className="relative flex h-2 w-2">
+          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-teal-300/60" />
+          <span className="relative inline-flex h-2 w-2 rounded-full bg-teal-300" />
+        </span>
+        <span className="truncate">{label}</span>
+        <span className="ml-auto shrink-0 font-mono text-[11px] text-slate-500">{sec}s</span>
+      </div>
+      <div className="mt-2 space-y-1.5">
+        <div className="h-2.5 w-11/12 rounded shimmer" />
+        <div className="h-2.5 w-2/3 rounded shimmer" />
+      </div>
+      {done > 0 && (
+        <p className="mt-2 text-[10.5px] text-slate-600">已推进 {done} 个节点</p>
+      )}
+    </div>
   );
 }
