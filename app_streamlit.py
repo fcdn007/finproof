@@ -7,11 +7,11 @@ from pathlib import Path
 
 import streamlit as st
 
-# src-layout：把 src/ 加入搜索路径，保证 `streamlit run app_streamlit.py` 能找到 ragcy
+# src-layout：把 src/ 加入搜索路径，保证 `streamlit run app_streamlit.py` 能找到 pipeline / memory 等模块
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
-from ragcy.pipeline import Pipeline, max_config
-from ragcy.memory import MemoryManager
+from pipeline import Pipeline, max_config
+from memory import MemoryManager
 
 ROOT_PATH = Path("data/stock_data")
 

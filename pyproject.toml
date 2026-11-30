@@ -21,11 +21,13 @@ classifiers = [
 dependencies = []
 
 [project.scripts]
-rag-cy = "ragcy.cli:cli"
+rag-cy = "cli:cli"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
 
+# src/ 下的顶层模块（cli.py / pipeline.py）+ 子包（parsing / chunking / ...）
+py-modules = ["cli", "pipeline"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["ragcy*"]

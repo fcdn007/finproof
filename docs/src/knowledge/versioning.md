@@ -1,7 +1,7 @@
 # versioning.py 分析报告
 
 > 面向：要换切分参数（块大小 / 重叠）却担心「改了会不会让检索变差」、或需要向别人证明「这个参数是量过的」的开发者。
-> 覆盖：`src/ragcy/knowledge/versioning.py`（共 468 行）+ `main.py` 的 `kb-version` 命令组（202–289），即**知识库切片版本管理与 A/B 对比**。
+> 覆盖：`src/knowledge/versioning.py`（共 468 行）+ `main.py` 的 `kb-version` 命令组（202–289），即**知识库切片版本管理与 A/B 对比**。
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -13,7 +13,7 @@
 03_reports_markdown/*.md（主链路产物，与 Pipeline 共用）
    │
    ▼  ChunkVersionManager.create(version_id, chunk_size, chunk_overlap)
-   ├── TextSplitter.split_markdown_reports   (src/ragcy/knowledge/versioning.py:141)
+   ├── TextSplitter.split_markdown_reports   (src/knowledge/versioning.py:141)
    │      └─→ versions/<id>/chunked_reports/*.json
    ├── _build_company_documents              (218)
    │      └─→ versions/<id>/company_documents/{公司}.json   ← 检索入口
@@ -60,7 +60,7 @@
 
 ## 2. 关键函数详解
 
-### 2.1 `create(version_id, ..., chunk_size=30, chunk_overlap=5, force=False, build_bm25=True, build_vector=False)` — `src/ragcy/knowledge/versioning.py:98`
+### 2.1 `create(version_id, ..., chunk_size=30, chunk_overlap=5, force=False, build_bm25=True, build_vector=False)` — `src/knowledge/versioning.py:98`
 
 **输入**：版本 id、可选报告目录 / `subset.csv`、切分参数、是否建向量库。
 **输出**：写盘的 manifest dict。
@@ -75,9 +75,9 @@
 **执行顺序**：`rm -rf`（仅 force）→ `split_markdown_reports` → `_compute_stats` → `_build_company_documents` → 可选 `_build_bm25` / `_build_vector` → 写 `manifest.json`。
 
 **关键设计**：`_build_company_documents` **必须**先于 BM25 构建——`BM25Retriever` 的 `documents_dir` 指向 `company_documents/`，
-`bm25_index.get_scores()` 的返回长度必须与该公司合并后的 chunk 数一致（`src/ragcy/retrieval/hybrid.py:73` 有一致性校验，不一致直接 `RuntimeError`）。
+`bm25_index.get_scores()` 的返回长度必须与该公司合并后的 chunk 数一致（`src/retrieval/hybrid.py:73` 有一致性校验，不一致直接 `RuntimeError`）。
 
-### 2.2 `_compute_stats(chunk_dir)` — `src/ragcy/knowledge/versioning.py:188`
+### 2.2 `_compute_stats(chunk_dir)` — `src/knowledge/versioning.py:188`
 
 逐份读取 `chunked_reports/*.json`，产出：
 
@@ -90,14 +90,14 @@
 
 > 用中位数而不只看平均值：年报里表格页会产生上万字符的异常块（v30_5 实测 `max_chars=44267`），均值会被拉偏。
 
-### 2.3 `compare_statistics(a, b)` — `src/ragcy/knowledge/versioning.py:262`
+### 2.3 `compare_statistics(a, b)` — `src/knowledge/versioning.py:262`
 
 读两个 manifest，输出 `metrics[]`（指标 / A / B / 差值 / 百分比变化）与 `per_report` 对照表。
 差值统一 `round(..., 2)` 后再算百分比，避免浮点尾数（早期版本会把 `2312.9999999999995` 写进报告表格）。
 
 对照的 6 个指标：报告份数、分块总数、覆盖页数、平均字符数、中位字符数、最大字符数。
 
-### 2.4 `compare_retrieval(a, b, questions, company, top_k=10, mode="bm25")` — `src/ragcy/knowledge/versioning.py:324`
+### 2.4 `compare_retrieval(a, b, questions, company, top_k=10, mode="bm25")` — `src/knowledge/versioning.py:324`
 
 对每个问题在两个版本上各检索一次，算三组数：
 
@@ -117,7 +117,7 @@
 - `hybrid`：`HybridRetriever(use_bm25_db=True, llm_reranking=False)`，走真实的向量 + BM25 RRF 融合；
   要求该版本建过向量库（`--build-vector`），否则 `RuntimeError` 提示。**显式关掉 LLM 重排**——A/B 要看检索差异，不该混入重排器的随机性。
 
-### 2.5 `write_report(statistics_cmp, retrieval_cmp, output_dir=None)` — `src/ragcy/knowledge/versioning.py:397`
+### 2.5 `write_report(statistics_cmp, retrieval_cmp, output_dir=None)` — `src/knowledge/versioning.py:397`
 
 输出一对文件到 `versions/comparisons/`：`ab_<A>_vs_<B>_<YYYYmmdd_HHMMSS>.json` 与同名 `.md`。
 Markdown 四节：统计对比表 / 分报告分块数表 / 检索对比表 / 「怎么读这份报告」。
@@ -157,7 +157,7 @@ $ python main.py kb-version compare v30_5 v60_10 --top-k 10 --mode hybrid
 | `src.retrieval.BM25Retriever` / `HybridRetriever` | 对比时的检索器 |
 | `src.ingestion.VectorDBIngestor` | 仅 `--build-vector` 时延迟导入（会拉 `dashscope` 并产生 embedding 调用） |
 
-路径与常量（`src/ragcy/knowledge/versioning.py:44–49`）：
+路径与常量（`src/knowledge/versioning.py:44–49`）：
 
 ```
 data/stock_data/databases/versions/          # DEFAULT_VERSIONS_DIR，整个目录被 .gitignore 忽略
@@ -173,9 +173,9 @@ data/stock_data/subset.csv                        # file_name → company_name /
 
 | 调用方 | 位置 | 说明 |
 |---|---|---|
-| CLI `kb-version create` | `src/ragcy/cli.py:208` / `src/ragcy/cli.py:215` | 生成快照 |
-| CLI `kb-version list` | `src/ragcy/cli.py:230` / `src/ragcy/cli.py:231` | 表格列出所有版本 |
-| CLI `kb-version compare` | `src/ragcy/cli.py:247` / `src/ragcy/cli.py:256` | 统计 + 检索对比，写报告 |
+| CLI `kb-version create` | `src/cli.py:208` / `src/cli.py:215` | 生成快照 |
+| CLI `kb-version list` | `src/cli.py:230` / `src/cli.py:231` | 表格列出所有版本 |
+| CLI `kb-version compare` | `src/cli.py:247` / `src/cli.py:256` | 统计 + 检索对比，写报告 |
 
 **没有被 `Pipeline` 调用**：版本对比是运维 / 实验动作，不进主流水线，也不参与 `_compute_input_signature` 的增量判定。
 
@@ -183,7 +183,7 @@ data/stock_data/subset.csv                        # file_name → company_name /
 
 1. **跨切分粒度不能用精确匹配做相似度**（见 §2.4）：同页同段在两个版本里文本不同，sha1 集合 Jaccard 恒为 0。这是本模块开发时真实踩到的第一个坑。
 2. **`chunk_overlap >= chunk_size` 必须挡在入口**：`TextSplitter.split_markdown_file` 的步长是 `chunk_size - chunk_overlap`，等于 0 会死循环。`create()` 已经校验并抛 `ValueError`。
-3. **`company_documents` 必须先建、再建 BM25**：`BM25Retriever` 用 `documents_dir/*.json` 找公司文档，索引条目数必须等于合并后 chunk 数，否则 `src/ragcy/retrieval/hybrid.py:73` 抛「BM25 索引与分块数量不一致」。
+3. **`company_documents` 必须先建、再建 BM25**：`BM25Retriever` 用 `documents_dir/*.json` 找公司文档，索引条目数必须等于合并后 chunk 数，否则 `src/retrieval/hybrid.py:73` 抛「BM25 索引与分块数量不一致」。
 4. **`total_pages` 是「有分块覆盖的页」**，不等于 PDF 总页数：v30_5 覆盖 240 页，而 9 份报告的父文档页数是 290——差的部分是没有正文的空白页 / 纯图片页。
 5. **hybrid 模式会关掉 LLM 重排**（`llm_reranking=False`）是刻意的：否则 A/B 的差异里混进重排模型的不确定性，无法归因到切分参数。
 6. **版本目录整体在 `.gitignore` 里**（`data/stock_data/databases/`），不会随仓库分发；换机器要重新 `create`。

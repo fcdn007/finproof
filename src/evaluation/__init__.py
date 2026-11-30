@@ -1,16 +1,16 @@
 """自动化评估流水线：构建标注集 → 跑多配置检索 → 输出 Hit Rate / MRR 报告。
 
-    from ragcy.evaluation import build_eval_set, EvalRunner
+    from evaluation import build_eval_set, EvalRunner
 
     items = build_eval_set(sample=150)
     report = EvalRunner().run(items, ["bm25", "hybrid", "hybrid_doc2query"])
     EvalRunner.write_report(report)
 """
 
-from ragcy.evaluation.dataset import build_eval_set, load_eval_set, save_eval_set
-from ragcy.evaluation.metrics import aggregate, compare_metrics, ndcg_at_k, mrr_at_k
-from ragcy.evaluation.runner import CONFIGS, EvalRunner
-from ragcy.evaluation.tracing import langsmith_enabled, push_eval_report
+from evaluation.dataset import build_eval_set, load_eval_set, save_eval_set
+from evaluation.metrics import aggregate, compare_metrics, ndcg_at_k, mrr_at_k
+from evaluation.runner import CONFIGS, EvalRunner
+from evaluation.tracing import langsmith_enabled, push_eval_report
 
 __all__ = [
     "build_eval_set",

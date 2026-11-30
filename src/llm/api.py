@@ -4,10 +4,10 @@ from dotenv import load_dotenv
 from typing import Union, List, Dict, Type, Optional, Literal
 from openai import OpenAI
 import asyncio
-from ragcy.llm.parallel import process_api_requests_from_file
+from llm.parallel import process_api_requests_from_file
 from openai.lib._parsing import type_to_response_format_param 
 import tiktoken
-from ragcy.llm import prompts as prompts
+from llm import prompts as prompts
 import requests
 from json_repair import repair_json
 from pydantic import BaseModel

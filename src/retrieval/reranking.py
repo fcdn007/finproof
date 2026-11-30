@@ -6,7 +6,7 @@ import time
 from dotenv import load_dotenv
 from openai import OpenAI
 import requests
-from ragcy.llm import prompts as prompts
+from llm import prompts as prompts
 from concurrent.futures import ThreadPoolExecutor
 
 

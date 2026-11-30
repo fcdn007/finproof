@@ -15,12 +15,12 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from ragcy.llm.client import chat as llm_chat
-from ragcy.memory.long_term import MemoryHit, MemoryStore, build_memory_store
-from ragcy.memory.short_term import ShortTermMemory, Turn, estimate_tokens
+from llm.client import chat as llm_chat
+from memory.long_term import MemoryHit, MemoryStore, build_memory_store
+from memory.short_term import ShortTermMemory, Turn, estimate_tokens
 
 DEFAULT_SESSIONS_DIR = (
-    Path(__file__).resolve().parents[3] / "data" / "stock_data" / "memory" / "sessions"
+    Path(__file__).resolve().parents[2] / "data" / "stock_data" / "memory" / "sessions"
 )
 
 _SUMMARY_SYSTEM = """你是对话摘要器。把给定的历史对话压缩成不超过 150 字的中文摘要。

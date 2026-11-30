@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
-from ragcy.llm.client import chat_json
+from llm.client import chat_json
 
 DEFAULT_CHUNKS_PER_CALL = 40
 MAX_CHUNK_CHARS = 700

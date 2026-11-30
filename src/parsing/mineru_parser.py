@@ -46,7 +46,7 @@ LANGUAGE = 'ch'
 POLL_INTERVAL_SECONDS = 5
 POLL_TIMEOUT_SECONDS = 3600
 # MinerU 产物统一落盘目录（{batch_id}.zip + 同名解压目录），避免污染项目根目录
-MINERU_OUTPUT_DIR = Path(__file__).resolve().parents[3] / 'data' / 'stock_data' / 'mineru_outputs'
+MINERU_OUTPUT_DIR = Path(__file__).resolve().parents[2] / 'data' / 'stock_data' / 'mineru_outputs'
 
 
 def _auth_header(with_json=False):
@@ -379,7 +379,7 @@ if __name__ == '__main__':
     import sys
 
     default_pdf = (
-        Path(__file__).resolve().parents[3]
+        Path(__file__).resolve().parents[2]
         / 'data' / 'stock_data' / 'pdf_reports' / '【财报】中芯国际：中芯国际2024年年度报告.pdf'
     )
     parse_pdf(Path(sys.argv[1]) if len(sys.argv) > 1 else default_pdf)

@@ -1,41 +1,41 @@
 # tokenization.py 分析报告
 
 > 面向：需要理解 BM25 检索为什么能命中中文、或要调整分词粒度（二元组 / 单字 / 大小写）的开发者。
-> 覆盖：`src/ragcy/indexing/tokenization.py`（共 36 行），即 RAG 流水线中**唯一的 BM25 分词实现**。
+> 覆盖：`src/indexing/tokenization.py`（共 36 行），即 RAG 流水线中**唯一的 BM25 分词实现**。
 > 最后更新：2026-10-08
 
 ## 0. 一句话定位
 
 一个**零第三方依赖**的中文友好分词函数：把连续 CJK 段切成重叠二元组、把非 CJK 段按空白切分，
-供索引期（`src/ragcy/indexing/ingestion.py`）与查询期（`src/ragcy/retrieval/hybrid.py`）**共用同一套 token 规则**，从而让 `rank_bm25.BM25Okapi` 在无空格的中文上可用。
+供索引期（`src/indexing/ingestion.py`）与查询期（`src/retrieval/hybrid.py`）**共用同一套 token 规则**，从而让 `rank_bm25.BM25Okapi` 在无空格的中文上可用。
 
 ```
 建库期（索引）                                    问答期（查询）
 company_documents/*.json                         用户 query
    │ chunk["text"]                                   │
    ▼                                                 ▼
-src/ragcy/indexing/ingestion.py:86  text_chunks              src/ragcy/retrieval/hybrid.py:58
+src/indexing/ingestion.py:86  text_chunks              src/retrieval/hybrid.py:58
    └─ BM25Ingestor.create_bm25_index (69)         └─ tokenized_query = tokenize_for_bm25(query)
-        └─ src/ragcy/indexing/ingestion.py:71                         ▼
+        └─ src/indexing/ingestion.py:71                         ▼
              [tokenize_for_bm25(chunk) for ...]   bm25_index.get_scores(tokenized_query)
-             ▼                                          （src/ragcy/retrieval/hybrid.py:73）
+             ▼                                          （src/retrieval/hybrid.py:73）
         BM25Okapi(tokenized_chunks)               → scores[] → 排序取 top_n
-        （src/ragcy/indexing/ingestion.py:72）
+        （src/indexing/ingestion.py:72）
              ▼
         pickle.dump → databases/bm25_dbs/{company}.pkl
-        （src/ragcy/indexing/ingestion.py:89 / src/ragcy/pipeline.py:40）
+        （src/indexing/ingestion.py:89 / src/pipeline.py:40）
 ```
 
 > 提示：索引侧与查询侧**必须**调用同一个 `tokenize_for_bm25`，否则 token 空间不重叠，BM25 分数恒为 0。
-> 本文件的模块 docstring（`src/ragcy/indexing/tokenization.py:3`）就把这条约束写在了显眼处。
+> 本文件的模块 docstring（`src/indexing/tokenization.py:3`）就把这条约束写在了显眼处。
 
 ## 1. 模块职责
 
 - **是什么**：`text -> List[str]` 的纯函数式分词器；只做「CJK 二元组 + 非 CJK 空白切分」这一件事，
   不接触文件、网络、全局状态，因此天然可重入、可在任意进程/线程中调用。
 - **不是什么**：不做英文词干还原（stemming）、不做大小写归一、不做停用词过滤、不引入 jieba/HanLP 等
-  第三方分词库（这正是不装新依赖的取舍）；不负责建索引（`src/ragcy/indexing/ingestion.py:69–72`）、不负责打分与排序
-  （`src/ragcy/retrieval/hybrid.py:73` 之后的 `BM25Okapi.get_scores`）；也不参与向量检索/embedding 那条链路。
+  第三方分词库（这正是不装新依赖的取舍）；不负责建索引（`src/indexing/ingestion.py:69–72`）、不负责打分与排序
+  （`src/retrieval/hybrid.py:73` 之后的 `BM25Okapi.get_scores`）；也不参与向量检索/embedding 那条链路。
 
 对外符号清单：
 
@@ -50,9 +50,9 @@ src/ragcy/indexing/ingestion.py:86  text_chunks              src/ragcy/retrieval
 
 ### 2.1 `tokenize_for_bm25(text: str) -> List[str]`（第 12–36 行）
 
-- **作用**：把文本切成 token 列表。核心动机写在 docstring（`src/ragcy/indexing/tokenization.py:15–16`）：
+- **作用**：把文本切成 token 列表。核心动机写在 docstring（`src/indexing/tokenization.py:15–16`）：
   中文没有空格，若直接 `str.split()`，整段连续中文会变成**一个** token，查询与文档几乎无法命中。
-- **输入**：任意字符串（`src/ragcy/indexing/ingestion.py:71` 传 chunk 全文，`src/ragcy/retrieval/hybrid.py:58` 传用户 query）。
+- **输入**：任意字符串（`src/indexing/ingestion.py:71` 传 chunk 全文，`src/retrieval/hybrid.py:58` 传用户 query）。
 - **输出**：`List[str]`，顺序即出现顺序，**不去重、不排序、不做任何归一化**。
 - **关键实现要点**（逐行）：
 
@@ -84,42 +84,42 @@ src/ragcy/indexing/ingestion.py:86  text_chunks              src/ragcy/retrieval
 
 ## 3. 数据流
 
-1. **建库期**：`src/ragcy/pipeline.py:190 create_bm25_db` → `src/ragcy/indexing/ingestion.py:74` 的 `BM25Ingestor.process_reports`（74–91）
-   → `src/ragcy/indexing/ingestion.py:86` 取出每家公司的全部 chunk 文本 → `src/ragcy/indexing/ingestion.py:71` 逐个 `tokenize_for_bm25`
-   → `src/ragcy/indexing/ingestion.py:72` `BM25Okapi(tokenized_chunks)` → `src/ragcy/indexing/ingestion.py:89` pickle 到 `databases/bm25_dbs/{company}.pkl`。
-2. **问答期**：`src/ragcy/retrieval/hybrid.py:58` `tokenized_query = tokenize_for_bm25(query)`
-   → `src/ragcy/retrieval/hybrid.py:68` 反序列化 `.pkl` → `src/ragcy/retrieval/hybrid.py:73` `bm25_index.get_scores(tokenized_query)`。
-3. **两侧对齐的前提**：`src/ragcy/indexing/ingestion.py:71` 对 `text_chunks` 中**每一个** chunk 都无条件 tokenize
+1. **建库期**：`src/pipeline.py:190 create_bm25_db` → `src/indexing/ingestion.py:74` 的 `BM25Ingestor.process_reports`（74–91）
+   → `src/indexing/ingestion.py:86` 取出每家公司的全部 chunk 文本 → `src/indexing/ingestion.py:71` 逐个 `tokenize_for_bm25`
+   → `src/indexing/ingestion.py:72` `BM25Okapi(tokenized_chunks)` → `src/indexing/ingestion.py:89` pickle 到 `databases/bm25_dbs/{company}.pkl`。
+2. **问答期**：`src/retrieval/hybrid.py:58` `tokenized_query = tokenize_for_bm25(query)`
+   → `src/retrieval/hybrid.py:68` 反序列化 `.pkl` → `src/retrieval/hybrid.py:73` `bm25_index.get_scores(tokenized_query)`。
+3. **两侧对齐的前提**：`src/indexing/ingestion.py:71` 对 `text_chunks` 中**每一个** chunk 都无条件 tokenize
    （不跳过、不重排），所以 BM25 分数数组下标与 `chunks` 列表下标一一对应——
-   `src/ragcy/retrieval/hybrid.py:74–78` 的 `chunks[index]` 正是依赖这一点（该处无显式校验，属下游隐患）。
+   `src/retrieval/hybrid.py:74–78` 的 `chunks[index]` 正是依赖这一点（该处无显式校验，属下游隐患）。
 
 ## 4. 依赖与配置
 
 | 依赖 | 位置 | 说明 |
 |---|---|---|
-| `re` | `src/ragcy/indexing/tokenization.py:5` | 标准库，编译出 `_CJK_RUN`（第 9 行） |
-| `typing.List` | `src/ragcy/indexing/tokenization.py:6` | 仅用于类型标注 |
-| `rank_bm25` | `requirements.txt:8`（`rank-bm25==0.2.2`） | **本模块不导入**，由调用方 `src/ragcy/indexing/ingestion.py:11` / `src/ragcy/retrieval/hybrid.py:4` 使用 |
+| `re` | `src/indexing/tokenization.py:5` | 标准库，编译出 `_CJK_RUN`（第 9 行） |
+| `typing.List` | `src/indexing/tokenization.py:6` | 仅用于类型标注 |
+| `rank_bm25` | `requirements.txt:8`（`rank-bm25==0.2.2`） | **本模块不导入**，由调用方 `src/indexing/ingestion.py:11` / `src/retrieval/hybrid.py:4` 使用 |
 
 - **无环境变量、无文件路径、无 API Key、无模型**：本模块是整条流水线里依赖最轻的一个。
-- CJK 区间：`\u3400-\u4dbf`（扩展 A）+ `\u4e00-\u9fff`（基本区），见 `src/ragcy/indexing/tokenization.py:8` 注释与第 9 行正则。
+- CJK 区间：`\u3400-\u4dbf`（扩展 A）+ `\u4e00-\u9fff`（基本区），见 `src/indexing/tokenization.py:8` 注释与第 9 行正则。
 
 ## 5. 调用关系
 
 | 方向 | 位置 | 调用形式 |
 |---|---|---|
-| 导入 | `src/ragcy/indexing/ingestion.py:12` | `from src.tokenization import tokenize_for_bm25` |
-| 导入 | `src/ragcy/retrieval/hybrid.py:5` | `from src.tokenization import tokenize_for_bm25` |
-| 索引侧调用 | `src/ragcy/indexing/ingestion.py:71` | `tokenized_chunks = [tokenize_for_bm25(chunk) for chunk in chunks]` |
-| 索引侧使用 | `src/ragcy/indexing/ingestion.py:72` | `BM25Okapi(tokenized_chunks)` |
-| 查询侧调用 | `src/ragcy/retrieval/hybrid.py:58` | `tokenized_query = tokenize_for_bm25(query)` |
-| 查询侧使用 | `src/ragcy/retrieval/hybrid.py:73` | `scores = bm25_index.get_scores(tokenized_query)` |
+| 导入 | `src/indexing/ingestion.py:12` | `from src.tokenization import tokenize_for_bm25` |
+| 导入 | `src/retrieval/hybrid.py:5` | `from src.tokenization import tokenize_for_bm25` |
+| 索引侧调用 | `src/indexing/ingestion.py:71` | `tokenized_chunks = [tokenize_for_bm25(chunk) for chunk in chunks]` |
+| 索引侧使用 | `src/indexing/ingestion.py:72` | `BM25Okapi(tokenized_chunks)` |
+| 查询侧调用 | `src/retrieval/hybrid.py:58` | `tokenized_query = tokenize_for_bm25(query)` |
+| 查询侧使用 | `src/retrieval/hybrid.py:73` | `scores = bm25_index.get_scores(tokenized_query)` |
 
 全仓仅这两处调用点；本模块不反向依赖任何项目内模块（叶子节点）。
 
 ## 6. 注意事项 / 坑
 
-1. **大小写不做归一**（`src/ragcy/indexing/tokenization.py:35` 的 `.split()` 保留原样）：
+1. **大小写不做归一**（`src/indexing/tokenization.py:35` 的 `.split()` 保留原样）：
    `deepseek` 与文档中的 `DeepSeek` 是两个不同 token，查询大小写与原文不一致即无法命中。
    索引期与查询期一致调用同一函数并不解决这个问题——它对两侧做的是同样的「不归一」。
 2. **标点会成为独立 token**：`产能，利用` 中间的 `，` 落在两个 CJK 段之间，被 28 行 `split()` 成 `['，']`；
@@ -131,13 +131,13 @@ src/ragcy/indexing/ingestion.py:86  text_chunks              src/ragcy/retrieval
 5. **单字 CJK 段无 bigram**（30–31 行）：单字查询（如 `率`）只有 1 个 token，召回面窄；
    而 `良率` 查询是 bigram，二者不可互相命中，短查询存在天然召回缺口。
 6. **token 数量约为原文字符数**（中文），内存与 `get_scores` 耗时随 chunk 长度线性增长；
-   BM25 索引以 `pickle` 保存整个 `BM25Okapi` 对象（`src/ragcy/indexing/ingestion.py:89`），
+   BM25 索引以 `pickle` 保存整个 `BM25Okapi` 对象（`src/indexing/ingestion.py:89`），
    故 `.pkl` 体积与本模块产出的 token 总量直接相关。
 7. **下游强依赖「下标对齐」**（见 §3 第 3 条）：本模块本身无此问题，但
-   `src/ragcy/retrieval/hybrid.py:74–78` 用 BM25 分数数组下标去索引 `chunks` 列表，一旦调用方将来在 71 行跳过空 chunk，
+   `src/retrieval/hybrid.py:74–78` 用 BM25 分数数组下标去索引 `chunks` 列表，一旦调用方将来在 71 行跳过空 chunk，
    这里不会有任何报错提示，只会静默错位。
 8. **改分词规则必须重建 BM25 库**：`.pkl` 里存的是用旧规则切好的 token 序列，
-   只改 `src/ragcy/indexing/tokenization.py` 而不跑 `python main.py --config ... process-reports --force`（或删除 `databases/bm25_dbs/`）
+   只改 `src/indexing/tokenization.py` 而不跑 `python main.py --config ... process-reports --force`（或删除 `databases/bm25_dbs/`）
    会造成索引侧旧规则、查询侧新规则，检索结果直接失真。
 
 ## 7. 最小使用示例

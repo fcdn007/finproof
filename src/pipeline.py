@@ -11,14 +11,14 @@ import pandas as pd
 import shutil
 import time
 
-from ragcy.parsing.docling_parser import PDFParser
-from ragcy.parsing import mineru_parser as pdf_mineru
-from ragcy.parsing.parsed_merger import PageTextPreparation
-from ragcy.chunking.splitter import TextSplitter
-from ragcy.indexing.ingestion import VectorDBIngestor
-from ragcy.indexing.ingestion import BM25Ingestor
-from ragcy.qa.processor import QuestionsProcessor
-from ragcy.tables.serializer import TableSerializer
+from parsing.docling_parser import PDFParser
+from parsing import mineru_parser as pdf_mineru
+from parsing.parsed_merger import PageTextPreparation
+from chunking.splitter import TextSplitter
+from indexing.ingestion import VectorDBIngestor
+from indexing.ingestion import BM25Ingestor
+from qa.processor import QuestionsProcessor
+from tables.serializer import TableSerializer
 
 @dataclass
 class PipelineConfig:
@@ -600,7 +600,7 @@ class Pipeline:
         memory=None,
     ):
         """多轮问答：挂上分级记忆后走 ``QuestionsProcessor.answer_conversation``。"""
-        from ragcy.memory import MemoryManager
+        from memory import MemoryManager
 
         manager = memory if memory is not None else MemoryManager(prefer="auto")
         processor = self._build_processor()

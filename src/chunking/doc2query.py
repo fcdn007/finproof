@@ -21,7 +21,7 @@ import os
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
-from ragcy.llm.client import chat_json
+from llm.client import chat_json
 
 DEFAULT_NUM_QUESTIONS = 5
 # 一次请求塞进几个 chunk：太小浪费调用次数，太大容易让模型串味/超长

@@ -6,7 +6,7 @@
   （``ik_max_word``，检索用 ``ik_smart``），中文召回明显好于按字切分；ES 不可用时
   自动降级，不会让上层报错。
 - ``SQLiteMemoryStore``：零依赖兜底。用 FTS5 + 项目自己的 CJK 二元组分词
-  （``ragcy.indexing.tokenization.tokenize_for_bm25``），离线也能跑。
+  （``indexing.tokenization.tokenize_for_bm25``），离线也能跑。
 
 ``build_memory_store("auto")`` 会先探活 ES，连不上就用 SQLite，并打印一次提示。
 """
@@ -23,12 +23,12 @@ from typing import Dict, Iterable, List, Optional
 
 import requests
 
-from ragcy.indexing.tokenization import tokenize_for_bm25
+from indexing.tokenization import tokenize_for_bm25
 
 DEFAULT_ES_URL = os.getenv("ES_URL", "http://localhost:9200")
 DEFAULT_INDEX = os.getenv("RAGCY_MEMORY_INDEX", "ragcy_memory")
 DEFAULT_SQLITE_PATH = (
-    Path(__file__).resolve().parents[3] / "data" / "stock_data" / "memory" / "long_term.db"
+    Path(__file__).resolve().parents[2] / "data" / "stock_data" / "memory" / "long_term.db"
 )
 
 _IK_MAPPING = {

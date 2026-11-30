@@ -9,8 +9,8 @@ import hashlib
 from dotenv import load_dotenv
 from openai import OpenAI
 from rank_bm25 import BM25Okapi
-from ragcy.indexing.tokenization import tokenize_for_bm25
-from ragcy.chunking.doc2query import build_augmented_text
+from indexing.tokenization import tokenize_for_bm25
+from chunking.doc2query import build_augmented_text
 import faiss
 import numpy as np
 from tenacity import retry, wait_fixed, stop_after_attempt

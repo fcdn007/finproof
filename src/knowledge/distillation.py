@@ -24,8 +24,8 @@ from typing import Dict, Iterable, List, Optional
 
 from rank_bm25 import BM25Okapi
 
-from ragcy.llm.client import chat_json
-from ragcy.indexing.tokenization import tokenize_for_bm25
+from llm.client import chat_json
+from indexing.tokenization import tokenize_for_bm25
 
 DEFAULT_KNOWLEDGE_MODEL = os.getenv("DASHSCOPE_KNOWLEDGE_MODEL") or "qwen-plus"
 MAX_ANSWER_CHARS = 1500

@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 from typing import Optional, List, Union, Literal
 from pydantic import BaseModel, Field
 from openai import OpenAI
-from ragcy.llm.api import BaseOpenaiProcessor, AsyncOpenaiProcessor
+from llm.api import BaseOpenaiProcessor, AsyncOpenaiProcessor
 import tiktoken
 from tqdm import tqdm
 import logging

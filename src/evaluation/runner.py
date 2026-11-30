@@ -12,14 +12,14 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
-from ragcy.evaluation import metrics as M
-from ragcy.retrieval.hybrid import BM25Retriever, HybridRetriever
+from evaluation import metrics as M
+from retrieval.hybrid import BM25Retriever, HybridRetriever
 
 DEFAULT_DB_ROOT = (
-    Path(__file__).resolve().parents[3] / "data" / "stock_data" / "databases"
+    Path(__file__).resolve().parents[2] / "data" / "stock_data" / "databases"
 )
 DEFAULT_REPORT_DIR = (
-    Path(__file__).resolve().parents[3] / "data" / "stock_data" / "evaluation" / "reports"
+    Path(__file__).resolve().parents[2] / "data" / "stock_data" / "evaluation" / "reports"
 )
 
 # 配置名 -> 检索参数

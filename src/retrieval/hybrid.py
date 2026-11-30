@@ -2,7 +2,7 @@ import json
 import logging
 from typing import List, Tuple, Dict, Optional, Union
 from rank_bm25 import BM25Okapi
-from ragcy.indexing.tokenization import tokenize_for_bm25
+from indexing.tokenization import tokenize_for_bm25
 import pickle
 from pathlib import Path
 import faiss
@@ -10,7 +10,7 @@ from openai import OpenAI
 from dotenv import load_dotenv
 import os
 import numpy as np
-from ragcy.retrieval.reranking import LLMReranker
+from retrieval.reranking import LLMReranker
 import hashlib
 import pandas as pd
 import time

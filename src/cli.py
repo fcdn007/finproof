@@ -2,9 +2,9 @@ import click
 from dataclasses import replace
 from pathlib import Path
 from pyprojroot import here
-from ragcy.pipeline import Pipeline, RunConfig, configs, preprocess_configs
-from ragcy.chunking.doc2query import augment_reports_dir
-from ragcy.knowledge.versioning import ChunkVersionManager
+from pipeline import Pipeline, RunConfig, configs, preprocess_configs
+from chunking.doc2query import augment_reports_dir
+from knowledge.versioning import ChunkVersionManager
 
 
 def _data_root() -> Path:
@@ -142,7 +142,7 @@ def process_questions(config, model, force, doc2query, dialogue_knowledge):
 @click.option('--answers-dir', default=None, help='问答结果目录（默认 data/stock_data）')
 def distill_dialogue(max_turns, model, answers_dir):
     """从历史问答（answers_*.json）蒸馏可复用的知识。"""
-    from ragcy.knowledge import distillation as dd
+    from knowledge import distillation as dd
 
     root_path = _data_root()
     pipeline = Pipeline(root_path)
@@ -166,7 +166,7 @@ def distill_dialogue(max_turns, model, answers_dir):
 def health_check(company, max_chunks, chunks_per_call, model):
     """知识库健康度检查：缺失 / 口径时效 / 一致性冲突。"""
     import json
-    from ragcy.knowledge.health import KnowledgeBaseHealthChecker, load_chunks, write_report
+    from knowledge.health import KnowledgeBaseHealthChecker, load_chunks, write_report
 
     root_path = _data_root()
     pipeline = Pipeline(root_path)
@@ -300,7 +300,7 @@ def kb_version_compare(version_a, version_b, top_k, company, questions_path, ski
 @click.option('--no-summary', is_flag=True, help='关闭溢出摘要（用抽取式摘要，不调 LLM）')
 def chat(session_id, company, kind, max_turns, max_tokens, long_term_k, memory_backend, no_summary):
     """进入交互式多轮对话（短期窗口 + 长期记忆）。输入 exit / quit 退出。"""
-    from ragcy.memory import MemoryManager
+    from memory import MemoryManager
 
     memory = MemoryManager(
         prefer=memory_backend,
@@ -351,7 +351,7 @@ def eval_group():
 @click.option('--per-chunk', default=2, show_default=True, help='每个切片最多取几条生成问题')
 def eval_build(sample, seed, per_chunk):
     """从 Doc2Query 生成的问题构建评测集（gold = 来源切片的 sha1+page）。"""
-    from ragcy.evaluation import build_eval_set, save_eval_set
+    from evaluation import build_eval_set, save_eval_set
 
     items = build_eval_set(sample=sample, seed=seed, per_chunk=per_chunk)
     path = save_eval_set(items)
@@ -366,9 +366,9 @@ def eval_build(sample, seed, per_chunk):
 @click.option('--langsmith', is_flag=True, help='把结果上报 LangSmith（需 LANGSMITH_API_KEY）')
 def eval_run(eval_set_path, config_names, top_k, with_rerank, langsmith):
     """在某份评测集上跑检索配置，输出对比报告。"""
-    from ragcy.evaluation import EvalRunner, load_eval_set, push_eval_report
+    from evaluation import EvalRunner, load_eval_set, push_eval_report
 
-    from ragcy.evaluation.dataset import DEFAULT_EVAL_DIR
+    from evaluation.dataset import DEFAULT_EVAL_DIR
 
     if eval_set_path:
         path = Path(eval_set_path)

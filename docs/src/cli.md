@@ -1,8 +1,8 @@
 # cli.py 分析报告
 
 > 面向：要新增/修改命令行入口、或排查「某个命令为什么这样调流水线」的开发者。
-> 覆盖：`src/ragcy/cli.py`（289 行）以及它调用的 `Pipeline` / `ChunkVersionManager` / 运维模块。
-> 最后更新：2026-11-30（重构为 `src/ragcy/cli.py`，根目录 `main.py` 只做路径引导）
+> 覆盖：`src/cli.py`（289 行）以及它调用的 `Pipeline` / `ChunkVersionManager` / 运维模块。
+> 最后更新：2026-11-30（重构为 `src/cli.py`，根目录 `main.py` 只做路径引导）
 
 ## 0. 一句话定位
 
@@ -51,12 +51,12 @@ python main.py <command> [options]
 
 ### 2.1 路径引导在 `main.py`，不在本模块
 
-根目录 `main.py` 只有 6 行有效代码：`sys.path.insert(0, ROOT/"src")` 后 `from ragcy.cli import cli`。
-这样无论从哪个工作目录执行 `python main.py`，都能导入 `ragcy` 包（src-layout）。
+根目录 `main.py` 只有 6 行有效代码：`sys.path.insert(0, ROOT/"src")` 后 `from cli import cli`。
+这样无论从哪个工作目录执行 `python main.py`，都能导入 `src` 目录（src-layout）。
 
 ```python
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-from ragcy.cli import cli
+from cli import cli
 ```
 
 ### 2.2 配置覆写一律用 `replace`
@@ -68,7 +68,7 @@ if doc2query:
     run_config = replace(run_config, use_bm25_db=True, use_doc2query=True)
 ```
 
-`configs` / `preprocess_configs` 是模块级共享 `RunConfig` 实例（`ragcy/pipeline.py`），
+`configs` / `preprocess_configs` 是模块级共享 `RunConfig` 实例（`src/pipeline.py`），
 直接改字段会污染同进程内其他命令，所以统一 `replace` 出副本。
 
 ### 2.3 `kb-version compare` 的两种检索模式
@@ -88,14 +88,14 @@ if doc2query:
 ## 4. 依赖与配置
 
 - 第三方：`click`、`dataclasses.replace`、`pathlib`。
-- 项目内：`ragcy.pipeline`（Pipeline / RunConfig / configs / preprocess_configs）、
-  `ragcy.chunking.doc2query.augment_reports_dir`、`ragcy.knowledge.versioning.ChunkVersionManager`，
-  运维命令内部延迟导入 `ragcy.knowledge.health` / `ragcy.knowledge.distillation`。
+- 项目内：`pipeline`（Pipeline / RunConfig / configs / preprocess_configs）、
+  `chunking.doc2query.augment_reports_dir`、`knowledge.versioning.ChunkVersionManager`，
+  运维命令内部延迟导入 `knowledge.health` / `knowledge.distillation`。
 - 环境变量：间接依赖 `MINERU_API_KEY` / `DASHSCOPE_API_KEY`（由下游模块读取）。
 
 ## 5. 调用关系
 
-- 被调用：`main.py`（唯一入口）、`pyproject.toml` 的 `rag-cy = "ragcy.cli:cli"` 控制台脚本。
+- 被调用：`main.py`（唯一入口）、`pyproject.toml` 的 `rag-cy = "cli:cli"` 控制台脚本。
 - 调用：见上表；每个命令 5–15 行，最多 3 层。
 
 ## 6. 注意事项 / 坑

@@ -1,7 +1,7 @@
 # tracing.py 分析报告
 
 > 面向：要把本地评测结果同步到 LangSmith、或要排查「为什么加了 `--langsmith` 却什么都没上传」的开发者。
-> 覆盖：`src/ragcy/evaluation/tracing.py`（78 行）
+> 覆盖：`src/evaluation/tracing.py`（78 行）
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -71,7 +71,7 @@ except ImportError as exc:
 return Client()
 ```
 
-- **为什么延迟 import**：模块被 `__init__.py:13` 无条件导入，若顶层 `import langsmith`，没装该包的环境连 `import ragcy.evaluation` 都会失败——本地评测（占绝大多数场景）会被一个可选依赖绑架。
+- **为什么延迟 import**：模块被 `__init__.py:13` 无条件导入，若顶层 `import langsmith`，没装该包的环境连 `import evaluation` 都会失败——本地评测（占绝大多数场景）会被一个可选依赖绑架。
 - `Client()` 自己读 `LANGSMITH_API_KEY` / `LANGSMITH_ENDPOINT` 等环境变量；本模块不显式传 key。
 - 异常信息带修复建议，且明确「本地报告已生成」，避免用户以为评测失败。
 
@@ -123,24 +123,24 @@ EvalRunner.run() → report {
 | `LANGSMITH_API_KEY` | 非空即满足条件 1；`Client()` 用它鉴权 |
 | `LANGCHAIN_TRACING_V2` | 必须为 `"true"`（不区分大小写）才满足条件 2 |
 
-**注意 `.env` 不会被本模块加载**：`tracing.py` 只调 `os.getenv`，没有 `load_dotenv`。若本次进程里跑过 hybrid，`VectorRetriever._set_up_llm` 会 `load_dotenv()`（`src/ragcy/retrieval/hybrid.py:159`），`.env` 才间接生效；只跑 `bm25` 时必须在 shell 里显式 `export`。
+**注意 `.env` 不会被本模块加载**：`tracing.py` 只调 `os.getenv`，没有 `load_dotenv`。若本次进程里跑过 hybrid，`VectorRetriever._set_up_llm` 会 `load_dotenv()`（`src/retrieval/hybrid.py:159`），`.env` 才间接生效；只跑 `bm25` 时必须在 shell 里显式 `export`。
 
-CLI 入口：`--langsmith` 标志（`src/ragcy/cli.py:366`），在报告落盘之后调用（`:390–391`）；`push_eval_report` 内部的 `_client()` / `create_dataset` 异常没有兜底，会直接抛到 CLI。
+CLI 入口：`--langsmith` 标志（`src/cli.py:366`），在报告落盘之后调用（`:390–391`）；`push_eval_report` 内部的 `_client()` / `create_dataset` 异常没有兜底，会直接抛到 CLI。
 
 ## 5. 调用关系
 
 | 调用方 | 位置 | 说明 |
 |---|---|---|
-| CLI `eval run` | `src/ragcy/cli.py:369` | 与 `EvalRunner` 一起延迟 import |
-| CLI `eval run` | `src/ragcy/cli.py:390–391` | `if langsmith: push_eval_report(report)` |
-| 包导出 | `src/ragcy/evaluation/__init__.py:13` | 导出 `langsmith_enabled` / `push_eval_report` |
+| CLI `eval run` | `src/cli.py:369` | 与 `EvalRunner` 一起延迟 import |
+| CLI `eval run` | `src/cli.py:390–391` | `if langsmith: push_eval_report(report)` |
+| 包导出 | `src/evaluation/__init__.py:13` | 导出 `langsmith_enabled` / `push_eval_report` |
 | 外部调用 | `push_eval_report(report, force=True)` | 只配 key、没开 `LANGCHAIN_TRACING_V2` 时强制上传；CLI 未暴露该参数 |
 
 `langsmith_enabled()` 目前没有内部调用方（`push_eval_report` 直接用），导出它是给外部脚本做前置判断用。
 
 ## 6. 注意事项 / 坑
 
-1. **`--force-upload` 不存在**：docstring `:10` 说「只配 key 时用 `--force-upload` 也能传」，但 `src/ragcy/cli.py` 里没有这个选项，`push_eval_report` 的 `force` 参数也没被 CLI 透传。当前 CLI 只能靠两个环境变量都满足才会上传。
+1. **`--force-upload` 不存在**：docstring `:10` 说「只配 key 时用 `--force-upload` 也能传」，但 `src/cli.py` 里没有这个选项，`push_eval_report` 的 `force` 参数也没被 CLI 透传。当前 CLI 只能靠两个环境变量都满足才会上传。
 2. **只创建 dataset，不创建 experiment**：没有 `client.create_run` / `evaluate`，LangSmith 面板上看到的是「一堆 example」，**没有每个配置的指标曲线 / 对比实验**。指标只打到本地控制台（`:76`）和本地 `.md`。
 3. **上传内容比 docstring 少**：inputs 只有 `question`（无 `company`），outputs 只有 `gold_sha1` / `gold_page`（无 `retrieved` / `rank`）。想在云端复算 Hit@k 需要自己扩展 `create_example`。
 4. **重复推送会产生重复 example**：dataset 同名复用（`:59–63`），但 examples 无条件 `create_example`（`:68`）。同一天跑两次 `--langsmith`，数据集里就有两份 40 条。需要幂等的话，应在推送前 `list_examples` 去重，或每次用带时间戳的 `dataset_name`。
@@ -164,7 +164,7 @@ python main.py eval run --eval-set data/stock_data/evaluation/eval_set_40.json \
 
 ```python
 import os
-from ragcy.evaluation import EvalRunner, load_eval_set, push_eval_report
+from evaluation import EvalRunner, load_eval_set, push_eval_report
 
 items = load_eval_set("data/stock_data/evaluation/eval_set_40.json")
 report = EvalRunner(top_n=10).run(items, ["bm25", "bm25_doc2query"])

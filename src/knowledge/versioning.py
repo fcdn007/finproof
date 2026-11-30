@@ -31,17 +31,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from ragcy.indexing.ingestion import (
+from indexing.ingestion import (
     BM25Ingestor,
     _group_reports_by_company,
     _load_reports,
     _merge_company_chunks,
     _merge_company_pages,
 )
-from ragcy.retrieval.hybrid import BM25Retriever, HybridRetriever
-from ragcy.chunking.splitter import TextSplitter
+from retrieval.hybrid import BM25Retriever, HybridRetriever
+from chunking.splitter import TextSplitter
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_VERSIONS_DIR = PROJECT_ROOT / "data" / "stock_data" / "databases" / "versions"
 DEFAULT_REPORTS_MARKDOWN_DIR = PROJECT_ROOT / "data" / "stock_data" / "debug_data" / "03_reports_markdown"
 DEFAULT_SUBSET_CSV = PROJECT_ROOT / "data" / "stock_data" / "subset.csv"
@@ -234,7 +234,7 @@ class ChunkVersionManager:
 
     def _build_vector(self, chunk_dir: Path, vector_dir: Path, company_docs_dir: Path) -> None:
         # 延迟导入：VectorDBIngestor 会拉 dashscope，只用 BM25 对比时不必加载
-        from ragcy.indexing.ingestion import VectorDBIngestor
+        from indexing.ingestion import VectorDBIngestor
 
         VectorDBIngestor().process_reports(chunk_dir, vector_dir, company_docs_dir)
 

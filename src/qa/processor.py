@@ -2,9 +2,9 @@ import json
 from typing import Union, Dict, List, Optional
 import re
 from pathlib import Path
-from ragcy.retrieval.hybrid import VectorRetriever, HybridRetriever
-from ragcy.llm.api import APIProcessor
-from ragcy.knowledge.distillation import DialogueKnowledgeStore
+from retrieval.hybrid import VectorRetriever, HybridRetriever
+from llm.api import APIProcessor
+from knowledge.distillation import DialogueKnowledgeStore
 from tqdm import tqdm
 import pandas as pd
 import threading
@@ -570,7 +570,7 @@ class QuestionsProcessor:
     # 多轮对话（分级记忆）
     # ------------------------------------------------------------------
     def attach_memory(self, manager) -> None:
-        """挂载分级记忆管理器（``ragcy.memory.MemoryManager``）。"""
+        """挂载分级记忆管理器（``memory.MemoryManager``）。"""
         self.memory_manager = manager
 
     def answer_conversation(

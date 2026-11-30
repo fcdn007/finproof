@@ -21,14 +21,14 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 DEFAULT_REPORTS_DIR = (
-    Path(__file__).resolve().parents[3]
+    Path(__file__).resolve().parents[2]
     / "data"
     / "stock_data"
     / "databases"
     / "chunked_reports"
 )
 DEFAULT_EVAL_DIR = (
-    Path(__file__).resolve().parents[3] / "data" / "stock_data" / "evaluation"
+    Path(__file__).resolve().parents[2] / "data" / "stock_data" / "evaluation"
 )
 
 
