@@ -569,17 +569,12 @@ class Pipeline:
         )
         print(f"Answers saved to {output_path}")
 
-    def answer_single_question(self, question: str, kind: str = "string"):
-        """
-        单条问题即时推理，返回结构化答案（dict）。
-        kind: 支持 'string'、'number'、'boolean'、'names' 等
-        """
-        t0 = time.time()
-        print("[计时] 开始初始化 QuestionsProcessor ...")
-        processor = QuestionsProcessor(
+    def _build_processor(self) -> QuestionsProcessor:
+        """按当前 ``run_config`` 组装一个 QuestionsProcessor（单问 / 多轮共用）。"""
+        return QuestionsProcessor(
             vector_db_dir=self.paths.vector_db_dir,
             documents_dir=self.paths.company_documents_dir,
-            questions_file_path=None,  # 单问无需文件
+            questions_file_path=None,  # 单问 / 多轮都无需题目文件
             new_challenge_pipeline=True,
             subset_path=self.paths.subset_path,
             parent_document_retrieval=self.run_config.parent_document_retrieval,
@@ -596,6 +591,32 @@ class Pipeline:
             use_dialogue_knowledge=self.run_config.use_dialogue_knowledge,
             dialogue_knowledge_path=self.paths.dialogue_knowledge_path,
         )
+
+    def answer_conversation(
+        self,
+        question: str,
+        session_id: str = "default",
+        kind: str = "string",
+        memory=None,
+    ):
+        """多轮问答：挂上分级记忆后走 ``QuestionsProcessor.answer_conversation``。"""
+        from ragcy.memory import MemoryManager
+
+        manager = memory if memory is not None else MemoryManager(prefer="auto")
+        processor = self._build_processor()
+        processor.attach_memory(manager)
+        return processor.answer_conversation(
+            question, session_id=session_id, kind=kind, company=None
+        )
+
+    def answer_single_question(self, question: str, kind: str = "string"):
+        """
+        单条问题即时推理，返回结构化答案（dict）。
+        kind: 支持 'string'、'number'、'boolean'、'names' 等
+        """
+        t0 = time.time()
+        print("[计时] 开始初始化 QuestionsProcessor ...")
+        processor = self._build_processor()
         t1 = time.time()
         print(f"[计时] QuestionsProcessor 初始化耗时: {t1-t0:.2f} 秒")
         print("[计时] 开始调用 process_single_question ...")

@@ -40,7 +40,7 @@ PDF 年报
 | `preprocess_configs` | 448–449 | 预处理预设 `ser_tab` / `no_ser_tab` |
 | `configs` | 481–483 | 问答预设 `base` / `pdr` / `max` |
 
-CLI 入口是根目录 `main.py`（薄壳，只做 src-layout 路径引导）→ `src/ragcy/cli.py`（289 行），用 `click` 包装 11 个顶层命令 + `kb-version` 的 3 个子命令（见 §5）。
+CLI 入口是根目录 `main.py`（薄壳，只做 src-layout 路径引导）→ `src/ragcy/cli.py`（289 行），用 `click` 包装 13 个顶层命令 + `kb-version` 3 子命令 + `eval` 2 子命令（见 §5）。
 
 ---
 
@@ -196,6 +196,9 @@ parse_pdf_reports → PDFParser(docling) → 01_parsed_reports/*.json
 | `distill-dialogue` | `src.dialogue_distillation.distill_answers(...)` | ✅ 新增。从 `answers_*.json` 抽取并合并知识，写 `knowledge/dialogue_knowledge.json/.md`；`--max-turns`、`--model`、`--answers-dir` |
 | `health-check` | `KnowledgeBaseHealthChecker.generate_health_report` + `write_report` | ✅ 新增。缺失 / 时效-口径 / 冲突三项体检 + 加权评分，报告写 `knowledge/health_reports/`；`--company`、`--max-chunks`、`--chunks-per-call`、`--model` |
 | `kb-version create/list/compare` | `src.versioning.ChunkVersionManager`（不进 Pipeline） | ✅ 新增。切片版本管理：`create <id> --chunk-size/--chunk-overlap [--build-vector]` 生成快照；`list` 列出；`compare <A> <B> [--top-k] [--company] [--mode bm25\|hybrid] [--skip-retrieval]` 输出统计 + 检索差异报告到 `databases/versions/comparisons/` |
+| `chat` | `Pipeline.answer_conversation` + `MemoryManager` | ✅ 新增。多轮对话（分级记忆）：`--session/--company/--kind/--max-turns/--max-tokens/--long-term-k/--memory-backend [auto\|es\|sqlite]/--no-summary`，交互式 REPL，每轮打印「窗口 / 折叠 / 注入 token（朴素全量约 N）」与引用 |
+| `eval build` | `ragcy.evaluation.dataset.build_eval_set` | ✅ 新增。从 Doc2Query 问题分层抽样构建评估集（`--sample/--seed/--per-chunk/--company`），gold 为来源页 `(sha1, page)` |
+| `eval run` | `ragcy.evaluation.runner.EvalRunner` | ✅ 新增。多配置对比 Hit@k / MRR / NDCG / Recall（`--config` 可重复、`--top-k`、`--with-rerank`、`--langsmith`），报告落 `data/stock_data/evaluation/reports/` |
 
 > 所有命令的数据根目录已从 `Path.cwd()` 改为 `here()/"data"/"stock_data"`（`src/ragcy/cli.py:10` `_data_root()`），修复了从项目根目录运行时找不到 `subset.csv` 的问题。
 
@@ -360,6 +363,40 @@ parse_pdf_reports → PDFParser(docling) → 01_parsed_reports/*.json
 
 实测 v30_5 vs v60_10：分块 377 → 190（−49.6%）、平均字符 2282 → 4595（+101.3%）、top-10 上下文 20198 → 36972 字符（+83%）、页码重叠 30.1%、内容重叠 47.5%、Top-1 同页率 60%。
 
+### 6.23 ✅（本次新增）分级记忆：短期窗口 + 长期检索引擎，以及「追问补全」
+
+**短期记忆**（`src/ragcy/memory/short_term.py`）是**轮次窗口 + token 预算双约束**：`ShortTermMemory(max_turns=8, max_tokens=1500)` 每轮 `add()` 后判断是否超限，超限则从最老的轮次折叠（`_fold`）进摘要，且**至少保留最后一条**。没有 LLM 时用 `_extractive_summary`（保留用户问句 + 含数字的片段）兜底，避免摘要这一步再花一次调用。
+
+**长期记忆**（`src/ragcy/memory/long_term.py`）是 ES 与 SQLite FTS5 的双后端：`ElasticsearchMemoryStore` 用 requests 直连（不引官方客户端），索引 `text` 字段用 `ik_max_word`、检索用 `ik_smart`，**建索引失败自动退回 `standard` 分析器**；`SQLiteMemoryStore` 把原文用 `ragcy.indexing.tokenization.tokenize_for_bm25`（CJK 重叠二元组）切成空格 token 写进 FTS5，检索用 `MATCH "t1 OR t2"` + `bm25()` 排序，FTS5 不可用时退化成 LIKE。`build_memory_store(prefer="auto")` 先探活 ES（2s 超时），不通就打印降级提示走 SQLite。
+
+> ⚠️ **本沙箱起不了 ES**，这一点值得记下来：`docker info` 正常（`29.7.2`），但 `docker run` 起不来容器（`hello-world` 也无输出）、`sudo` 被拒（`The "no new privileges" flag is set`）、`vm.max_map_count` 固定 65530 无法调大。所以「长期记忆用 ES」在本机是以 **ES 适配器写全 + 自动降级** 的方式交付的：宿主上起好 ES 再跑，代码会自动切过去。
+
+**上下文丢失的真正解法**在 `qa/processor.py` 的 `answer_conversation`：先 `build_context` 拿注入块与 `last_company`，若当前问句里没有公司名（例如「那毛利率呢？」），就用上一轮的公司补全成 `f"{company_name} {question}"` 再检索。实测两轮：
+
+| 轮次 | 问 | 记忆动作 | 答 |
+|---|---|---|---|
+| 1 | 中芯国际2024年营业收入是多少？ | — | **577.96 亿元人民币**（引用 page 1、23） |
+| 2 | 那毛利率呢？ | 打印 `[记忆] 追问补全：那毛利率呢？ → 中芯国际 那毛利率呢？`，注入 49 字符 | **18.0%**（推理里明确写「由于用户前一问是…本问自然承接，应理解为 2024 年全年毛利率」） |
+
+token 账本：第 2 轮 `tokens_naive=33 / tokens_injected=24`，省 27%（`MemoryManager.stats()` 的 `saved_ratio`）；窗口越大、折叠越多，节省比例越明显。
+
+会话状态落 `data/stock_data/memory/sessions/<id>.json`（含公司侧车 `<id>.meta.json`），长期库落 `data/stock_data/memory/long_term.db`，均已在 `.gitignore` 中忽略。
+
+### 6.24 ✅（本次新增）自动化评估流水线：Hit Rate / MRR 怎么算、以及一个反直觉结论
+
+评估链路：`eval build` 从每个 chunk 的 `generated_questions` 抽问题、用 `content.pages` 把页码映射成 `sha1` 作 gold → `eval run` 对多种检索配置跑同一批题 → `metrics.py` 算 **Hit@1/3/5/10、MRR、NDCG@10、Recall@10**（页码级二值相关性，`page_key = (sha1, page)`）。报告是 Markdown 汇总表 + 「相对基线差值」表，落 `data/stock_data/evaluation/reports/`；配好 `LANGSMITH_API_KEY` + `LANGCHAIN_TRACING_V2=true` 时 `tracing.py` 还会把结果推进 LangSmith（未配置则静默跳过）。
+
+**口径必须先说清**：这份 gold 的问题由 LLM 依据该 chunk 生成，词面天然与来源 chunk 重叠，所以绝对分数偏高、且**不利于向量/混合检索**。40 条评估集实测（`top_k=10`）：
+
+| 配置 | Hit@1 | Hit@5 | MRR | NDCG@10 | 耗时 |
+|---|---|---|---|---|---|
+| `bm25` | 55.00% | 85.0% | 0.6952 | 0.7571 | 0.9s |
+| `hybrid`（RRF） | 17.50% | 47.5% | 0.3003 | 0.3663 | 7.1s |
+| `hybrid_doc2query` | 20.00% | 60.0% | 0.3827 | 0.4768 | 7.0s |
+| `bm25_doc2query` | **97.50%** | **100%** | **0.9875** | — | 1.0s |
+
+结论要冷静看：在这份**词面高度重叠**的 gold 上，纯 BM25 明显优于 RRF 混合——混合检索会把语义相近但并非问题来源页的块排上来，这在「找到出题的那一页」这个口径下是扣分的。这不代表混合检索在真实问答里更差（真实问题不携带原文词面，语义通道的价值恰在此处），而是说明**评估集必须同时具备词面型与语义型问题**才能指导策略。这条结论已写进报告与 `docs/src/evaluation/` 各文档。
+
 ---
 
 ## 7. 环境与密钥依赖（本机已排查）
@@ -470,7 +507,7 @@ print(ans)
 | 增量构建机制 | `src/ragcy/pipeline.py:204-269` |
 | 配置预设 | `src/ragcy/pipeline.py:448-483` |
 | `__main__` 一键跑通 | `src/ragcy/pipeline.py:490-507` |
-| CLI | `src/ragcy/cli.py:18-289`（含 `kb-version` 命令组 202–289） |
+| CLI | `src/ragcy/cli.py:18-394`（含 `kb-version` 202–289、`chat` 292–341、`eval` 343–394） |
 | Docling 解析 | `src/ragcy/parsing/docling_parser.py`（`PDFParser`、`parse_and_export`、`parse_and_export_parallel`、`assemble_metainfo`） |
 | MinerU 解析（默认，本地 PDF 上传，无 OSS） | `src/ragcy/parsing/mineru_parser.py`（`parse_pdf`、`check_credentials`、`apply_upload_urls`、`upload_file`、`wait_for_batch`、`_split_pdf_by_pages`）；调度在 `src/ragcy/pipeline.py` 的 `parse_pdf_reports` / `parse_pdf_reports_mineru` |
 | 分块 | `src/ragcy/chunking/splitter.py`（`TextSplitter.split_markdown_reports`） |
@@ -479,7 +516,7 @@ print(ans)
 | BM25（按公司合并） | `src/ragcy/indexing/ingestion.py`（`BM25Ingestor.process_reports`） |
 | 检索（向量/BM25/混合 RRF） | `src/ragcy/retrieval/hybrid.py`（`VectorRetriever`、`BM25Retriever`、`HybridRetriever`） |
 | 重排 | `src/ragcy/retrieval/reranking.py`（`JinaReranker`、`LLMReranker`） |
-| 问答主逻辑 | `src/ragcy/qa/processor.py`（`QuestionsProcessor`，`get_answer_for_company` 127、`_extract_references` 79） |
+| 问答主逻辑 | `src/ragcy/qa/processor.py`（`QuestionsProcessor`，`answer_conversation` 576、`get_answer_for_company` 127、`_extract_references` 79） |
 | Prompt / Schema | `src/ragcy/llm/prompts.py` |
 | API 封装 | `src/ragcy/llm/api.py`（`APIProcessor`、`BaseDashscopeProcessor`） |
 | 报告规整（已接线） | `src/ragcy/parsing/parsed_merger.py`（`PageTextPreparation.export_to_markdown`） |
@@ -489,6 +526,10 @@ print(ans)
 | 对话知识沉淀 | `src/ragcy/knowledge/distillation.py`（`extract_knowledge_from_turn`、`_merge_by_type`、`distill_answers`、`DialogueKnowledgeStore`）；详见 `docs/src/dialogue_distillation.md` |
 | 知识库健康度检查 | `src/ragcy/knowledge/health.py`（`load_chunks`、`KnowledgeBaseHealthChecker`、`get_health_level`、`write_report`）；详见 `docs/src/health_check.md` |
 | 切片版本 A/B 对比 | `src/ragcy/knowledge/versioning.py`（`ChunkVersionManager.create` 98、`compare_statistics` 262、`compare_retrieval` 324、`write_report` 397）；CLI 在 `src/ragcy/cli.py:202-289`；详见 `docs/src/versioning.md` |
+| 分级记忆（短期） | `src/ragcy/memory/short_term.py`（`ShortTermMemory`、`_evict`、`_fold`、`_extractive_summary`）；详见 `docs/src/memory/short_term.md` |
+| 分级记忆（长期） | `src/ragcy/memory/long_term.py`（`ElasticsearchMemoryStore`、`SQLiteMemoryStore`、`build_memory_store`）；详见 `docs/src/memory/long_term.md` |
+| 分级记忆（编排） | `src/ragcy/memory/manager.py`（`MemoryManager.build_context`、`record_turn`、`stats`）；多轮入口 `src/ragcy/qa/processor.py` 的 `answer_conversation`、`src/ragcy/pipeline.py` 的 `answer_conversation`、`src/ragcy/cli.py` 的 `chat` |
+| 自动化评估 | `src/ragcy/evaluation/`（`metrics.hit_at_k`、`dataset.build_eval_set`、`runner.EvalRunner`、`tracing.push_eval_report`）；详见 `docs/src/evaluation/` |
 
 ---
 

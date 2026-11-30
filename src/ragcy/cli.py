@@ -286,5 +286,110 @@ def kb_version_compare(version_a, version_b, top_k, company, questions_path, ski
     click.echo(f"数据：{paths['json']}")
 
 
+# ---------------------------------------------------------------------------
+# 多轮对话（分级记忆）
+# ---------------------------------------------------------------------------
+@cli.command('chat')
+@click.option('--session', 'session_id', default="default", show_default=True, help='会话 ID，不同 ID 的记忆互相隔离')
+@click.option('--company', default="中芯国际", show_default=True, help='检索限定公司')
+@click.option('--kind', default="string", show_default=True, help='题型：string / number / boolean / names')
+@click.option('--max-turns', default=8, show_default=True, help='短期记忆窗口保留的消息条数')
+@click.option('--max-tokens', default=1500, show_default=True, help='短期记忆窗口的 token 预算')
+@click.option('--long-term-k', default=3, show_default=True, help='每轮从长期记忆召回几条')
+@click.option('--memory-backend', type=click.Choice(['auto', 'es', 'sqlite']), default="auto", show_default=True)
+@click.option('--no-summary', is_flag=True, help='关闭溢出摘要（用抽取式摘要，不调 LLM）')
+def chat(session_id, company, kind, max_turns, max_tokens, long_term_k, memory_backend, no_summary):
+    """进入交互式多轮对话（短期窗口 + 长期记忆）。输入 exit / quit 退出。"""
+    from ragcy.memory import MemoryManager
+
+    memory = MemoryManager(
+        prefer=memory_backend,
+        max_turns=max_turns,
+        max_tokens=max_tokens,
+        long_term_top_k=long_term_k,
+        summarize=not no_summary,
+    )
+    pipeline = Pipeline(_data_root(), run_config=configs['max'])
+    click.echo(
+        f"会话 {session_id}｜记忆后端 {memory.store.name}｜窗口 {max_turns} 条 / {max_tokens} token"
+        f"｜长期召回 top-{long_term_k}。输入 exit 退出。"
+    )
+    try:
+        while True:
+            question = click.prompt("你", prompt_suffix="> ", default="", show_default=False)
+            question = (question or "").strip()
+            if not question:
+                continue
+            if question.lower() in ("exit", "quit", "q"):
+                break
+            answer = pipeline.answer_conversation(question, session_id=session_id, kind=kind, memory=memory)
+            click.echo(f"\n答：{answer.get('final_answer', '')}\n")
+            refs = answer.get("references") or []
+            if refs:
+                click.echo("引用：" + "、".join(f"{r.get('pdf_sha1')}#p{r.get('page_index')}" for r in refs[:6]) + "\n")
+            stats = answer.get("memory") or {}
+            click.echo(
+                f"[记忆] 窗口 {stats.get('turns_in_window', 0)} 条 / 已折叠 {stats.get('turns_folded', 0)} 条 / "
+                f"注入 {stats.get('injected_tokens', 0)} token（朴素全量约 {stats.get('naive_tokens', 0)}）\n"
+            )
+    finally:
+        click.echo(f"记忆统计：{memory.stats()}")
+        memory.close()
+
+
+# ---------------------------------------------------------------------------
+# 自动化评估流水线
+# ---------------------------------------------------------------------------
+@cli.group('eval')
+def eval_group():
+    """RAG 检索效果评估（Hit Rate / MRR / NDCG）。"""
+
+
+@eval_group.command('build')
+@click.option('--sample', default=150, show_default=True, help='抽样条数')
+@click.option('--seed', default=42, show_default=True)
+@click.option('--per-chunk', default=2, show_default=True, help='每个切片最多取几条生成问题')
+def eval_build(sample, seed, per_chunk):
+    """从 Doc2Query 生成的问题构建评测集（gold = 来源切片的 sha1+page）。"""
+    from ragcy.evaluation import build_eval_set, save_eval_set
+
+    items = build_eval_set(sample=sample, seed=seed, per_chunk=per_chunk)
+    path = save_eval_set(items)
+    click.echo(f"评测集：{len(items)} 条 → {path}")
+
+
+@eval_group.command('run')
+@click.option('--eval-set', 'eval_set_path', default=None, help='评测集 JSON，默认取 evaluation 目录下最新一份')
+@click.option('--config', 'config_names', multiple=True, help='要跑的配置，可多次传入；默认 bm25/hybrid/hybrid_doc2query')
+@click.option('--top-k', default=10, show_default=True, help='每条返回多少结果')
+@click.option('--with-rerank', is_flag=True, help='额外跑带 LLM 重排的配置（每条约 1 秒）')
+@click.option('--langsmith', is_flag=True, help='把结果上报 LangSmith（需 LANGSMITH_API_KEY）')
+def eval_run(eval_set_path, config_names, top_k, with_rerank, langsmith):
+    """在某份评测集上跑检索配置，输出对比报告。"""
+    from ragcy.evaluation import EvalRunner, load_eval_set, push_eval_report
+
+    from ragcy.evaluation.dataset import DEFAULT_EVAL_DIR
+
+    if eval_set_path:
+        path = Path(eval_set_path)
+    else:
+        candidates = sorted(DEFAULT_EVAL_DIR.glob("eval_set_*.json"))
+        if not candidates:
+            raise click.ClickException("没有评测集，请先运行 `main.py eval build`")
+        path = candidates[-1]
+    items = load_eval_set(path)
+    names = list(config_names) or ["bm25", "hybrid", "hybrid_doc2query"]
+    if with_rerank:
+        names += [n for n in ("hybrid_rerank", "hybrid_doc2query_rerank") if n not in names]
+    click.echo(f"评测集 {path}（{len(items)} 条），配置：{', '.join(names)}")
+    runner = EvalRunner(top_n=top_k)
+    report = runner.run(items, names)
+    paths = runner.write_report(report)
+    click.echo(f"报告：{paths['markdown']}")
+    click.echo(f"数据：{paths['json']}")
+    if langsmith:
+        push_eval_report(report)
+
+
 if __name__ == '__main__':
     cli()

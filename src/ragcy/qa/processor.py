@@ -58,6 +58,9 @@ class QuestionsProcessor:
         self.use_bm25_db = use_bm25_db
         self.bm25_db_dir = Path(bm25_db_dir) if bm25_db_dir else None
         self.use_doc2query = use_doc2query
+        # 分级记忆：由 attach_memory() 注入，未注入时行为与单轮问答完全一致
+        self.memory_manager = None
+        self._pending_memory_block = ""
 
         self.answer_details = []
         self.detail_counter = 0
@@ -174,6 +177,10 @@ class QuestionsProcessor:
             raise ValueError("No relevant context found")
         t4 = time.time()
         rag_context = self._format_retrieval_results(retrieval_results)
+        if self._pending_memory_block:
+            # 分级记忆注入：短期窗口 + 长期召回，位于知识库上下文之前
+            rag_context = f"{self._pending_memory_block}\n\n{rag_context}"
+            print(f"[记忆] 注入对话记忆 {len(self._pending_memory_block)} 字符")
         if self.dialogue_knowledge_store is not None:
             knowledge_block = self.dialogue_knowledge_store.build_context(question)
             if knowledge_block:
@@ -558,6 +565,59 @@ class QuestionsProcessor:
         
         comparative_answer["references"] = aggregated_references
         return comparative_answer
+
+    # ------------------------------------------------------------------
+    # 多轮对话（分级记忆）
+    # ------------------------------------------------------------------
+    def attach_memory(self, manager) -> None:
+        """挂载分级记忆管理器（``ragcy.memory.MemoryManager``）。"""
+        self.memory_manager = manager
+
+    def answer_conversation(
+        self,
+        question: str,
+        session_id: str = "default",
+        kind: str = "string",
+        company: Optional[str] = None,
+    ) -> dict:
+        """带记忆的多轮问答：拼上下文 → 生成答案 → 写回记忆。
+
+        与 ``process_single_question`` 的差别只有两点：检索前注入记忆上下文，
+        生成后把这一轮写进短期窗口与长期库。
+        """
+        if self.memory_manager is None:
+            raise RuntimeError("未挂载记忆管理器，请先调用 attach_memory(MemoryManager())")
+        ctx = self.memory_manager.build_context(session_id, question, company=company)
+        self._pending_memory_block = ctx.get("block", "")
+        try:
+            # 省略主语的追问（「那毛利率呢？」）先由记忆补全公司，再走检索
+            company_name = company or ctx.get("last_company") or ""
+            if not company_name or company_name not in question:
+                extracted = (
+                    self._extract_companies_from_subset(question)
+                    if self.new_challenge_pipeline
+                    else re.findall(r'"([^"]*)"', question)
+                )
+                company_name = (extracted[0] if extracted else company_name) or company_name
+            if not company_name:
+                raise ValueError("No company name found in the question.")
+            query = question if company_name in question else f"{company_name} {question}"
+            if query != question:
+                print(f"[记忆] 追问补全：{question} → {query}")
+            answer = self.get_answer_for_company(
+                company_name=company_name, question=query, schema=kind
+            )
+        finally:
+            self._pending_memory_block = ""
+        recorded = self.memory_manager.record_turn(
+            session_id,
+            question,
+            answer.get("final_answer", ""),
+            references=answer.get("references"),
+            company=company_name,
+        )
+        answer["memory"] = {**(ctx.get("stats") or {}), "recorded": recorded}
+        return answer
 
     def process_single_question(self, question: str, kind: str = "string"):
         """

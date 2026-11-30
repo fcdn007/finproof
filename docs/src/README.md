@@ -1,8 +1,8 @@
 # `src/ragcy/` 模块文档索引
 
 > 面向：第一次接触本仓库、或要改动 `src/ragcy/` 下某个模块的开发者。
-> 覆盖：`src/ragcy/` 下全部 21 个功能模块（另有 9 个 `__init__.py`），共 29 个 Python 文件 / 7703 行，每个模块一份独立分析文档。
-> 最后更新：2026-11-30（目录重构为 `src/ragcy/` 子包结构：parsing / chunking / indexing / retrieval / llm / qa / knowledge / tables；新增 `cli.md`，各文档的行号引用已同步）
+> 覆盖：`src/ragcy/` 下全部 24 个功能模块（另有 11 个 `__init__.py`），共 35 个 Python 文件 / 9311 行，每个模块一份独立分析文档。
+> 最后更新：2026-11-30（新增 `memory/`（分级记忆）与 `evaluation/`（自动化评估）两个子包及对应文档；`README` 与 `pipeline_analysis_report.md` 已补 CLI 与缺陷条目）
 
 本目录是「一个脚本一个 md」的产物：每份文档只讲一个模块，骨架统一为
 **§0 一句话定位（含 ASCII 数据流图）→ §1 模块职责 → §2 关键类与函数详解 → §3 数据流 → §4 依赖与配置 → §5 调用关系 → §6 注意事项 / 坑 → §7 最小使用示例**。
@@ -13,8 +13,8 @@
 | 模块 | 行数 | 一句话定位 | 文档 |
 |---|---|---|---|
 | `src/ragcy/__init__.py` | 0 | 包标记，使 `from ragcy.xxx import yyy` 成立 | [__init__.md](__init__.md) |
-| `src/ragcy/cli.py` | 289 | Click 命令层：11 个顶层命令 + `kb-version` 3 个子命令，只做参数解析与配置覆写 | [cli.md](cli.md) |
-| `src/ragcy/pipeline.py` | 667 | 总编排：`PipelineConfig` 路径派生 + 增量状态机 + 各阶段方法 | [pipeline.md](pipeline.md) |
+| `src/ragcy/cli.py` | 394 | Click 命令层：13 个顶层命令 + `kb-version` 3 子命令 + `eval` 2 子命令，只做参数解析与配置覆写 | [cli.md](cli.md) |
+| `src/ragcy/pipeline.py` | 688 | 总编排：`PipelineConfig` 路径派生 + 增量状态机 + 各阶段方法 | [pipeline.md](pipeline.md) |
 | `src/ragcy/parsing/docling_parser.py` | 559 | 解析路径 A：Docling 本地解析 PDF → 结构化 JSON | [pdf_parsing.md](parsing/docling_parser.md) |
 | `src/ragcy/parsing/mineru_parser.py` | 385 | 解析路径 B：MinerU 云端解析（本地 PDF 直传，无 OSS） | [pdf_mineru.md](parsing/mineru_parser.md) |
 | `src/ragcy/parsing/parsed_merger.py` | 435 | 把 `01_parsed_reports/*.json` 规整成 markdown | [parsed_reports_merging.md](parsing/parsed_merger.md) |
@@ -26,7 +26,14 @@
 | `src/ragcy/indexing/ingestion.py` | 214 | 建公司级两类索引：FAISS 向量库 + BM25 库（content / Doc2Query 增强） | [ingestion.md](indexing/ingestion.md) |
 | `src/ragcy/retrieval/hybrid.py` | 480 | 三路检索：向量 / BM25（content 或 `_aug`）/ RRF 混合 | [retrieval.md](retrieval/hybrid.md) |
 | `src/ragcy/retrieval/reranking.py` | 385 | 检索结果重排（LLM 打分 + distance 加权） | [reranking.md](retrieval/reranking.md) |
-| `src/ragcy/qa/processor.py` | 594 | 问答主循环：检索 → 生成 → 页码校验 → 落盘 | [questions_processing.md](qa/processor.md) |
+| `src/ragcy/memory/short_term.py` | 203 | 短期记忆：轮次窗口 + token 预算双约束，超限折叠成摘要 | [short_term.md](memory/short_term.md) |
+| `src/ragcy/memory/long_term.py` | 401 | 长期记忆：Elasticsearch / SQLite FTS5 双后端，ES 不可用自动降级 | [long_term.md](memory/long_term.md) |
+| `src/ragcy/memory/manager.py` | 241 | 记忆编排：短期 + 长期 + 会话持久化，产出注入块与 token 账本 | [manager.md](memory/manager.md) |
+| `src/ragcy/evaluation/metrics.py` | 105 | 检索指标：Hit@k / MRR / NDCG / Recall，页码级对齐 | [metrics.md](evaluation/metrics.md) |
+| `src/ragcy/evaluation/dataset.py` | 138 | 评估集构建：从 Doc2Query 问题分层抽样，gold 用 `(sha1, page)` | [dataset.md](evaluation/dataset.md) |
+| `src/ragcy/evaluation/runner.py` | 196 | 评估执行器：6 种检索配置对比，产出 Markdown + JSON 报告 | [runner.md](evaluation/runner.md) |
+| `src/ragcy/evaluation/tracing.py` | 78 | 可选 LangSmith 上报（未配置时静默跳过） | [tracing.md](evaluation/tracing.md) |
+| `src/ragcy/qa/processor.py` | 654 | 问答主循环：检索 → 生成 → 页码校验 → 落盘 | [questions_processing.md](qa/processor.md) |
 | `src/ragcy/knowledge/health.py` | 321 | 知识库健康度体检：缺失 / 过期 / 冲突三项 + 加权评分 | [health_check.md](knowledge/health.md) |
 | `src/ragcy/knowledge/distillation.py` | 296 | 对话知识沉淀：历史问答 → 可复用知识 → 回灌 `rag_context` | [dialogue_distillation.md](knowledge/distillation.md) |
 | `src/ragcy/knowledge/versioning.py` | 468 | 切片版本快照（分块 + 索引）与 A/B 对比（统计 + 检索差异） | [versioning.md](knowledge/versioning.md) |
@@ -48,8 +55,10 @@
 ⑦ 检索             retrieval/hybrid.py  →  retrieval/reranking.py
 ⑧ 问答             qa/processor.py  ←→  llm/prompts.py（底层调用经 llm/client.py）
 ⑨ 运维 / 增强（可选）knowledge/health.py ／ knowledge/distillation.py ／ knowledge/versioning.py（切片版本 A/B）
+⑨' 多轮对话       memory/short_term.py → memory/long_term.py → memory/manager.py → qa/processor.py 的 answer_conversation
+⑨'' 效果评估      evaluation/dataset.py → evaluation/runner.py → evaluation/metrics.py（可选 evaluation/tracing.py 上报 LangSmith）
 ⑩ 底层网络         llm/api.py  ／  llm/parallel.py
-⑪ 全部串起来       pipeline.py（路径派生 + 增量状态机）→ cli.py 的 11 个顶层命令 + kb-version 3 个子命令
+⑪ 全部串起来       pipeline.py（路径派生 + 增量状态机）→ cli.py 的 13 个顶层命令 + kb-version 3 个子命令 + eval 2 个子命令
 ```
 
 只想改一处时，先读 `pipeline.py` 找到该阶段入口（`run` / `process_parsed_reports` / `process_questions`），再读对应模块文档的 §2 与 §6。
