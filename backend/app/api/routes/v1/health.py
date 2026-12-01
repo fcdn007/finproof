@@ -18,7 +18,7 @@ def health(settings: Settings = Depends(get_settings)) -> dict:
         "app": settings.app_name,
         "python": sys.version.split()[0],
         "data_root": str(settings.data_root),
-        "auth_required": bool(settings.api_token),
+        "auth": "jwt",
     }
 
 

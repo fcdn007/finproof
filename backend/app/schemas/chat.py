@@ -1,4 +1,4 @@
-"""聊天相关请求体。字段与 CLI/Streamlit 的参数一一对应，方便三个入口行为一致。"""
+"""聊天相关请求体。字段与 CLI 的参数一一对应，保证两个入口行为一致。"""
 from __future__ import annotations
 
 from typing import Literal, Optional

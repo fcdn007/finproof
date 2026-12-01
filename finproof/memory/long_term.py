@@ -32,6 +32,11 @@ DEFAULT_SQLITE_PATH = (
     Path(__file__).resolve().parents[3] / "data" / "stock_data" / "memory" / "long_term.db"
 )
 
+
+def _escape_like(value: str) -> str:
+    """转义 LIKE 通配符，保证 session_prefix 过滤不会把 ``%``/``_`` 当通配。"""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
 def _epoch_millis(value) -> int:
     """把各种时间表示归一成 ES ``date`` 能直接吃的 epoch 毫秒。
 
@@ -114,7 +119,13 @@ class MemoryStore:
     def index_turns(self, session_id: str, turns: Iterable[Dict]) -> int:
         raise NotImplementedError
 
-    def search(self, query: str, session_id: Optional[str] = None, top_k: int = 5) -> List[MemoryHit]:
+    def search(
+        self,
+        query: str,
+        session_id: Optional[str] = None,
+        top_k: int = 5,
+        session_prefix: Optional[str] = None,
+    ) -> List[MemoryHit]:
         raise NotImplementedError
 
     def count(self) -> int:
@@ -240,7 +251,13 @@ class ElasticsearchMemoryStore(MemoryStore):
         return ok
 
     # ---------- 检索 ----------
-    def search(self, query: str, session_id: Optional[str] = None, top_k: int = 5) -> List[MemoryHit]:
+    def search(
+        self,
+        query: str,
+        session_id: Optional[str] = None,
+        top_k: int = 5,
+        session_prefix: Optional[str] = None,
+    ) -> List[MemoryHit]:
         if not self._ready or not query.strip():
             return []
         body: Dict = {
@@ -251,7 +268,11 @@ class ElasticsearchMemoryStore(MemoryStore):
                 }
             },
         }
-        if session_id:
+        if session_prefix:
+            body["query"]["bool"]["filter"] = [
+                {"prefix": {"session_id": session_prefix}}
+            ]
+        elif session_id:
             body["query"]["bool"]["filter"] = [
                 {"term": {"session_id": session_id}}
             ]
@@ -373,7 +394,13 @@ class SQLiteMemoryStore(MemoryStore):
         self._conn.commit()
         return written
 
-    def search(self, query: str, session_id: Optional[str] = None, top_k: int = 5) -> List[MemoryHit]:
+    def search(
+        self,
+        query: str,
+        session_id: Optional[str] = None,
+        top_k: int = 5,
+        session_prefix: Optional[str] = None,
+    ) -> List[MemoryHit]:
         tokens = tokenize_for_bm25(query)
         if not tokens:
             return []
@@ -381,7 +408,10 @@ class SQLiteMemoryStore(MemoryStore):
             match = " OR ".join(f'"{t}"' for t in tokens)
             sql = "SELECT rowid, text, session_id, role, ts, kind, bm25(memory) AS s FROM memory WHERE memory MATCH ?"
             params: List = [match]
-            if session_id:
+            if session_prefix:
+                sql += " AND session_id LIKE ? ESCAPE '\\'"
+                params.append(_escape_like(session_prefix) + "%")
+            elif session_id:
                 sql += " AND session_id = ?"
                 params.append(session_id)
             sql += " ORDER BY s LIMIT ?"
@@ -394,7 +424,10 @@ class SQLiteMemoryStore(MemoryStore):
             like = f"%{query[:40]}%"
             sql = "SELECT rowid, text, session_id, role, ts, kind, 0 FROM memory WHERE text LIKE ?"
             params = [like]
-            if session_id:
+            if session_prefix:
+                sql += " AND session_id LIKE ? ESCAPE '\\'"
+                params.append(_escape_like(session_prefix) + "%")
+            elif session_id:
                 sql += " AND session_id = ?"
                 params.append(session_id)
             sql += " LIMIT ?"

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { api } from "@/lib/auth";
 import { Answer } from "@/components/Answer";
 import { Rail } from "@/components/Rail";
 import { BookIcon, ChevronIcon, LayersIcon, SparkIcon, WrenchIcon } from "@/components/Icons";
@@ -24,9 +25,9 @@ export default function KnowledgeBasePage() {
     (async () => {
       try {
         const [s, k, r] = await Promise.all([
-          fetch("/api/v1/kb/stats").then((x) => x.json()),
-          fetch("/api/v1/kb/skills").then((x) => x.json()),
-          fetch("/api/v1/eval/reports").then((x) => x.json()),
+          api("/api/v1/kb/stats"),
+          api("/api/v1/kb/skills"),
+          api("/api/v1/eval/reports"),
         ]);
         setStats(s);
         setSkills(k.skills || []);
@@ -40,8 +41,7 @@ export default function KnowledgeBasePage() {
   async function openReport(name: string) {
     setActive(name);
     setMarkdown("加载中…");
-    const res = await fetch(`/api/v1/eval/reports/${name}`);
-    const data = await res.json();
+    const data = await api(`/api/v1/eval/reports/${name}`);
     setMarkdown(data.markdown || "");
   }
 
@@ -127,7 +127,7 @@ export default function KnowledgeBasePage() {
           <div className="grid gap-3 md:grid-cols-2">
             {skills.length === 0 && (
               <div className="surface col-span-full rounded-2xl px-4 py-8 text-center text-[13px] text-slate-500">
-                还没有沉淀的方法。用 <code className="rounded bg-white/[0.07] px-1.5 py-0.5 text-[12px] text-teal-200">python main.py skill distill &lt;session&gt;</code> 生成。
+                还没有沉淀的方法。用 <code className="rounded bg-white/[0.07] px-1.5 py-0.5 text-[12px] text-teal-200">finproof skill distill &lt;session&gt;</code> 生成。
               </div>
             )}
             {skills.map((s) => (

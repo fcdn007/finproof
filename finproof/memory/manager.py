@@ -23,6 +23,16 @@ DEFAULT_SESSIONS_DIR = (
     Path(__file__).resolve().parents[3] / "data" / "stock_data" / "memory" / "sessions"
 )
 
+
+def _user_prefix(session_id: str) -> Optional[str]:
+    """多用户场景下，后端把会话 id 改写成 ``{uid}::{session}``；这里拆出 uid。
+
+    没有 ``::`` 的会话（CLI、历史数据）返回 None，保持全局召回，向后兼容。
+    """
+    if "::" in session_id:
+        return session_id.split("::", 1)[0]
+    return None
+
 _SUMMARY_SYSTEM = """你在维护一段多轮财报问答的滚动摘要（用于后续提问时快速回忆早期内容）。
 输入是「上一版摘要」+「刚离开窗口的早期原文」，每条原文带 [msg-NNN] 编号。
 
@@ -136,7 +146,12 @@ class MemoryManager:
         recalled: List[MemoryHit] = []
         if self.long_term_top_k > 0 and question.strip():
             try:
-                recalled = self.store.search(question, top_k=self.long_term_top_k)
+                prefix = _user_prefix(session_id)
+                recalled = self.store.search(
+                    question,
+                    top_k=self.long_term_top_k,
+                    session_prefix=f"{prefix}::" if prefix else None,
+                )
             except Exception as exc:  # noqa: BLE001 - 记忆召回失败不应阻断问答
                 print(f"[memory] 长期记忆召回失败：{type(exc).__name__}: {exc}")
                 recalled = []

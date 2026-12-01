@@ -1,4 +1,4 @@
-"""运行时配置：统一从仓库根目录的 .env 读取，与 CLI/Streamlit 共用同一套变量。"""
+"""运行时配置：统一从仓库根目录的 .env 读取，与 CLI / Web API 共用同一套变量。"""
 from __future__ import annotations
 
 from functools import lru_cache
@@ -39,6 +39,13 @@ class Settings(BaseSettings):
 
     # 单用户 MVP：配了就要求 Authorization: Bearer <token> 或 X-API-Token
     api_token: str = ""
+
+    # ── 多用户 Auth（JWT）──────────────────────────────────────────────
+    # SECRET_KEY 生产必须通过 .env 覆盖；不覆盖则使用开发默认值
+    secret_key: str = "finproof-dev-secret-key-change-me-in-prod"
+    algorithm: str = "HS256"
+    # access token 有效期（分钟），默认 7 天
+    access_token_expire_minutes: int = 60 * 24 * 7
 
     # 默认推理参数
     default_mode: str = "auto"           # auto | reactive | deliberative | rag

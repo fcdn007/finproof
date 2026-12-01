@@ -1,7 +1,7 @@
 # metrics.py 分析报告
 
 > 面向：要给检索链路加指标、或要解释「Hit@5 85% / MRR 0.6952 到底怎么算的」的开发者。
-> 覆盖：`src/finproof/evaluation/metrics.py`（105 行）
+> 覆盖：`finproof/evaluation/metrics.py`（105 行）
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -56,7 +56,7 @@
 
 ## 2. 关键类与函数详解
 
-### 2.1 `page_key(doc: Dict) -> Optional[Key]` — `src/finproof/evaluation/metrics.py:16`
+### 2.1 `page_key(doc: Dict) -> Optional[Key]` — `finproof/evaluation/metrics.py:16`
 
 ```python
 page = doc.get("page")
@@ -66,7 +66,7 @@ sha1 = doc.get("sha1") or doc.get("gold_sha1") or doc.get("file_name") or doc.ge
 return (str(sha1), int(page))
 ```
 
-- 取键顺序：`sha1` → `gold_sha1` → `file_name` → `gold_file` → `""`（`:21`）。评测样本（dataset.py:90–92）走 `gold_sha1`，检索结果（`src/finproof/retrieval/hybrid.py:137`）走 `sha1`，两边落到同一 `(sha1, page)`。
+- 取键顺序：`sha1` → `gold_sha1` → `file_name` → `gold_file` → `""`（`:21`）。评测样本（dataset.py:90–92）走 `gold_sha1`，检索结果（`finproof/retrieval/hybrid.py:137`）走 `sha1`，两边落到同一 `(sha1, page)`。
 - `page is None` 直接返回 `None`，调用方（runner.py:117）用 `if k is not None` 过滤——没有页码的结果不会伪造成 `("", 0)` 参与排名。
 - `int(page)` 是硬转换：`page` 为 `"3"` 这类字符串也能对齐；为 `""` / 非数字会抛 `ValueError`，而不是静默跳过。
 
@@ -147,20 +147,20 @@ retrieved = [("stock_10002", 3), ("stock_10006", 1), ...]
 
 | 调用方 | 位置 | 说明 |
 |---|---|---|
-| runner | `src/finproof/evaluation/runner.py:15` | `from evaluation import metrics as M` |
-| runner | `src/finproof/evaluation/runner.py:117` | `M.page_key(d)` 把每条检索结果转 key，过滤 `None` |
-| runner | `src/finproof/evaluation/runner.py:124` | `M.rank_of(gold, retrieved)` 记逐条名次 |
-| runner | `src/finproof/evaluation/runner.py:127` | `M.aggregate(samples, ks=ks)` |
-| runner | `src/finproof/evaluation/runner.py:175` | `M.compare_metrics(...)` 生成差值表 |
-| 包导出 | `src/finproof/evaluation/__init__.py:11` | 导出 `aggregate` / `compare_metrics` / `ndcg_at_k` / `mrr_at_k` |
+| runner | `finproof/evaluation/runner.py:15` | `from finproof.evaluation import metrics as M` |
+| runner | `finproof/evaluation/runner.py:117` | `M.page_key(d)` 把每条检索结果转 key，过滤 `None` |
+| runner | `finproof/evaluation/runner.py:124` | `M.rank_of(gold, retrieved)` 记逐条名次 |
+| runner | `finproof/evaluation/runner.py:127` | `M.aggregate(samples, ks=ks)` |
+| runner | `finproof/evaluation/runner.py:175` | `M.compare_metrics(...)` 生成差值表 |
+| 包导出 | `finproof/evaluation/__init__.py:11` | 导出 `aggregate` / `compare_metrics` / `ndcg_at_k` / `mrr_at_k` |
 
 ## 6. 注意事项 / 坑
 
 1. **页码级对齐是本项目刻意选的宽松口径**。`chunk_size=30` 时一页会被切成多个块（v30_5 实测 377 块 / 240 页），如果 gold 做到 chunk 级，任何切分参数变化都会让 gold 失效；做到页级后**同页任意 chunk 命中都算对**，指标才能跨切分版本比较。代价是检索到同页「不相关的那一段」也算命中，Hit 会略偏高。
-2. **`page_key` 的 `or` 链会静默换键**。若某条检索结果没有 `sha1`（老数据 / 未合并文档）但有 `file_name`，它用 `file_name` 作键；而 gold 用 `sha1`。两边都不报错，只是永远不相等 → Hit 记 0。排查「指标异常低」时先打印两侧 key（`src/finproof/retrieval/hybrid.py:137` 的 `chunk.get("sha1", "")` 是常见空值来源）。
+2. **`page_key` 的 `or` 链会静默换键**。若某条检索结果没有 `sha1`（老数据 / 未合并文档）但有 `file_name`，它用 `file_name` 作键；而 gold 用 `sha1`。两边都不报错，只是永远不相等 → Hit 记 0。排查「指标异常低」时先打印两侧 key（`finproof/retrieval/hybrid.py:137` 的 `chunk.get("sha1", "")` 是常见空值来源）。
 3. **NDCG 是二值、IDCG=1**：没有「相关度分级」，也没有「多个相关文档」；不要拿它和 sklearn / 排序学习里的 `ndcg_score` 直接比数值。
 4. **Recall@k 目前 == Hit@k**：单 gold 下这是定义退化，不是实现偷懒；多 gold 需要同时改 `samples` 结构和 `aggregate`。
-5. **失败样本仍进分母**：runner 把检索异常记成 `retrieved=[]` 并照常 append（`src/finproof/evaluation/runner.py:113–126`），`aggregate` 的分母是 `len(samples)`。所以「失败不计入命中」只对分子成立；失败多时 MRR / Hit 会被拉低，需同时看 `failures`。
+5. **失败样本仍进分母**：runner 把检索异常记成 `retrieved=[]` 并照常 append（`finproof/evaluation/runner.py:113–126`），`aggregate` 的分母是 `len(samples)`。所以「失败不计入命中」只对分子成立；失败多时 MRR / Hit 会被拉低，需同时看 `failures`。
 6. **`aggregate` 的 k 可以大于结果长度**：`top_n=5` 时 `hit@10` 仍会被算出来，值等于 `hit@5`。报告若显示 `Hit@10=0.00%` 而同轮 `Hit@5=100%`，那不是 miss，而是该轮 `ks` 里根本没有 10（runner 用 `m.get(..., 0)` 兜底，见 runner.md §6）。另外浮点只在小数点后 4 位对齐：`aggregate` 先 round 再进报告，`compare_metrics` 的 `relative` 用未 round 的原值算，手工复算会有 ±0.01% 尾差。
 
 ## 7. 最小使用示例

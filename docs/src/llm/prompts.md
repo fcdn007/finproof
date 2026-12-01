@@ -1,30 +1,30 @@
 # prompts.py 分析报告
 
 > 面向：需要修改问答行为、调整 LLM 输出结构、或新增一种 `kind` 的 RAG 开发者；也是排查「模型为什么不按格式回答」时的第一站。
-> 覆盖：`src/finproof/llm/prompts.py`（共 508 行）。全部为模块级**常量定义**（类属性 + Pydantic Schema），没有任何运行时控制流。
+> 覆盖：`finproof/llm/prompts.py`（共 508 行）。全部为模块级**常量定义**（类属性 + Pydantic Schema），没有任何运行时控制流。
 > 最后更新：2026-11-30
 
 ---
 
 ## 0. 一句话定位
 
-`prompts.py` 是**全项目提示词与结构化输出 Schema 的唯一集中定义处**：它把「指令文本（instruction）」「输出示例（example）」「Pydantic Schema（response_format）」三类素材拼装成 system prompt，供 `src/finproof/llm/api.py` 在问答 / 比较 / 重写问题时取用，供 `src/finproof/retrieval/reranking.py` 在重排打分时取用。
+`prompts.py` 是**全项目提示词与结构化输出 Schema 的唯一集中定义处**：它把「指令文本（instruction）」「输出示例（example）」「Pydantic Schema（response_format）」三类素材拼装成 system prompt，供 `finproof/llm/api.py` 在问答 / 比较 / 重写问题时取用，供 `finproof/retrieval/reranking.py` 在重排打分时取用。
 
 ```
-src/finproof/llm/prompts.py（本模块：纯常量）
+finproof/llm/prompts.py（本模块：纯常量）
         │  class XxxPrompt.instruction / user_prompt / system_prompt[_with_schema]
         │  class XxxPrompt.AnswerSchema（Pydantic BaseModel）
         ▼
-src/finproof/llm/api.py ── _build_rag_context_prompts() :464
+finproof/llm/api.py ── _build_rag_context_prompts() :464
         │   schema ∈ {name, number, boolean, names, comparative, string}
         ▼
-src/finproof/qa/processor.py :168 / :487 / :535
+finproof/qa/processor.py :168 / :487 / :535
         │
         ▼
 DashScope / OpenAI / IBM  → 结构化 JSON 答案
 
-src/finproof/llm/prompts.py ── RerankingPrompt + RetrievalRanking* ──▶ src/finproof/retrieval/reranking.py :43–46 ──▶ 相关性分数
-src/finproof/llm/prompts.py ── AnswerSchemaFixPrompt ──▶ src/finproof/llm/api.py :228 / :303（JSON 修复兜底）
+finproof/llm/prompts.py ── RerankingPrompt + RetrievalRanking* ──▶ finproof/retrieval/reranking.py :43–46 ──▶ 相关性分数
+finproof/llm/prompts.py ── AnswerSchemaFixPrompt ──▶ finproof/llm/api.py :228 / :303（JSON 修复兜底）
 ```
 
 ---
@@ -32,7 +32,7 @@ src/finproof/llm/prompts.py ── AnswerSchemaFixPrompt ──▶ src/finproof/
 ## 1. 模块职责
 
 - **是什么**：一个「文案 + Schema」库。每个 `XxxPrompt` 类都以类属性的形式给出该场景的 instruction、示例、用户模板，并在类定义时（import 时）就调用 `build_system_prompt()` 把前三者拼成可直接塞给 LLM 的 `system_prompt` / `system_prompt_with_schema` 字符串。
-- **不是什么**：不发起任何 API 调用、不做路径/配置解析、不含业务逻辑分支。它唯一的函数 `build_system_prompt()` 只做字符串拼接。它也不负责把 schema 传给 provider——那是 `src/finproof/llm/api.py` 的事。
+- **不是什么**：不发起任何 API 调用、不做路径/配置解析、不含业务逻辑分支。它唯一的函数 `build_system_prompt()` 只做字符串拼接。它也不负责把 schema 传给 provider——那是 `finproof/llm/api.py` 的事。
 
 对外符号清单：
 
@@ -52,7 +52,7 @@ src/finproof/llm/prompts.py ── AnswerSchemaFixPrompt ──▶ src/finproof/
 | `RetrievalRankingMultipleBlocks` | 463–467 | Pydantic 模型 | 多块打分结构：`block_rankings: List[RetrievalRankingSingleBlock]` |
 | `AnswerWithRAGContextStringPrompt` | 469–508 | 常量类 | `kind="string"`：开放性文本总结类回答 |
 
-> 注意：`AnswerWithRAGContextSharedPrompt` 自身**没有** `AnswerSchema`，它只是被其余 5 个类用类属性赋值（`instruction = ...`、`user_prompt = ...`）共享引用，见 `src/finproof/llm/prompts.py:94-95`、`140-141`、`236-237`、`278-279`、`470-471`。
+> 注意：`AnswerWithRAGContextSharedPrompt` 自身**没有** `AnswerSchema`，它只是被其余 5 个类用类属性赋值（`instruction = ...`、`user_prompt = ...`）共享引用，见 `finproof/llm/prompts.py:94-95`、`140-141`、`236-237`、`278-279`、`470-471`。
 
 ---
 
@@ -64,10 +64,10 @@ src/finproof/llm/prompts.py ── AnswerSchemaFixPrompt ──▶ src/finproof/
 - **输入**：`instruction`（任务指令）、`example`（few-shot 示例）、`pydantic_schema`（Schema 的源码文本）。
 - **输出**：`str`。
 - **关键实现要点**：
-  - 分隔符固定为三横线段落：`delimiter = "\n\n---\n\n"`（`src/finproof/llm/prompts.py:8`）。
-  - schema 段落带固定前缀：`f"你的回答必须是JSON，并严格遵循如下Schema，字段顺序需保持一致：\n```\n{pydantic_schema}\n```"`（`src/finproof/llm/prompts.py:9`）——「字段顺序需保持一致」是给模型的对齐要求。
-  - 拼接顺序是 **instruction → schema → example**：`system_prompt = instruction.strip() + schema + example`（`src/finproof/llm/prompts.py:15`），即示例永远在最后。
-  - `example = delimiter + example.strip()`（`src/finproof/llm/prompts.py:11`）与 `schema = delimiter + schema.strip()`（`src/finproof/llm/prompts.py:13`）都做了 strip 并前置分隔符。
+  - 分隔符固定为三横线段落：`delimiter = "\n\n---\n\n"`（`finproof/llm/prompts.py:8`）。
+  - schema 段落带固定前缀：`f"你的回答必须是JSON，并严格遵循如下Schema，字段顺序需保持一致：\n```\n{pydantic_schema}\n```"`（`finproof/llm/prompts.py:9`）——「字段顺序需保持一致」是给模型的对齐要求。
+  - 拼接顺序是 **instruction → schema → example**：`system_prompt = instruction.strip() + schema + example`（`finproof/llm/prompts.py:15`），即示例永远在最后。
+  - `example = delimiter + example.strip()`（`finproof/llm/prompts.py:11`）与 `schema = delimiter + schema.strip()`（`finproof/llm/prompts.py:13`）都做了 strip 并前置分隔符。
 - **抛出的异常**：无。空串入参不会报错，只是产出更短的 prompt。
 
 > ⚠ 隐含约束：只有 `instruction` 会被 `strip()`；`example` 与 `pydantic_schema` 命中 `if example:` / `if schema:` 判断后才会被处理。由于第 9 行已经把 `schema` 赋成非空 f-string，第 12 行 `if schema:` **恒为真**——该判断是死分支（详见 §6）。
@@ -75,7 +75,7 @@ src/finproof/llm/prompts.py ── AnswerSchemaFixPrompt ──▶ src/finproof/
 ### 2.2 `RephrasedQuestionsPrompt`（第 18–68 行）
 
 - 用途：比较类问题在多公司场景下，先由 LLM 拆解成「每公司一个自洽子问题」。
-- 输出 Schema 为嵌套两层：`RephrasedQuestions.questions: List[RephrasedQuestionsPrompt.RephrasedQuestion]`（`src/finproof/llm/prompts.py:32`）。
+- 输出 Schema 为嵌套两层：`RephrasedQuestions.questions: List[RephrasedQuestionsPrompt.RephrasedQuestion]`（`finproof/llm/prompts.py:32`）。
 
 | 成员 | 行号 | 说明 |
 |---|---|---|
@@ -130,7 +130,7 @@ src/finproof/llm/prompts.py ── AnswerSchemaFixPrompt ──▶ src/finproof/
 
 - 唯一**不通过** `build_system_prompt` 构造的 Prompt：`system_prompt`（391–396）与 `user_prompt`（398–410）都是直接赋值的原始字符串。
 - 用途：JSON 修复兜底。`system_prompt` 要求回答「必须以 `{` 开头、以 `}` 结尾，只能包含 JSON 字符串」。
-- `user_prompt` 有两个占位符：`{system_prompt}`（原本期望的格式说明）与 `{response}`（需要修复的原始输出）——调用方在 `src/finproof/llm/api.py:228` 与 `src/finproof/llm/api.py:303`（含 `:304`）分别 format。
+- `user_prompt` 有两个占位符：`{system_prompt}`（原本期望的格式说明）与 `{response}`（需要修复的原始输出）——调用方在 `finproof/llm/api.py:228` 与 `finproof/llm/api.py:303`（含 `:304`）分别 format。
 
 ### 2.7 `RerankingPrompt`（第 415–456 行）
 
@@ -138,30 +138,30 @@ src/finproof/llm/prompts.py ── AnswerSchemaFixPrompt ──▶ src/finproof/
   - `system_prompt_rerank_single_block`（416–435）
   - `system_prompt_rerank_multiple_blocks`（437–456）
 - 两者都定义了 0–1、步长 0.1 的 11 级评分标尺（`0 = 完全无关` … `1 = 完全匹配`），并要求「只基于内容客观评价，不做假设」。
-- 消费方：`src/finproof/retrieval/reranking.py:124-125` 将其绑定到 `LLMReranker` 实例。
+- 消费方：`finproof/retrieval/reranking.py:124-125` 将其绑定到 `LLMReranker` 实例。
 
 ### 2.8 `RetrievalRankingSingleBlock` / `RetrievalRankingMultipleBlocks`（第 458–467 行）
 
 - `RetrievalRankingSingleBlock`（458–461）：`reasoning: str`（460）+ `relevance_score: float`（461）。
 - `RetrievalRankingMultipleBlocks`（463–467）：`block_rankings: List[RetrievalRankingSingleBlock]`（465–467）。
-- 这两个是**模块级** Pydantic 模型（不带 `Prompt` 后缀），不属于任何 Prompt 类；被 `src/finproof/retrieval/reranking.py:126-127` 用作 `response_format`（openai 分支）与 `_schema_source(...)` 的输入（dashscope 分支，130–135）。
+- 这两个是**模块级** Pydantic 模型（不带 `Prompt` 后缀），不属于任何 Prompt 类；被 `finproof/retrieval/reranking.py:126-127` 用作 `response_format`（openai 分支）与 `_schema_source(...)` 的输入（dashscope 分支，130–135）。
 
 ---
 
 ## 3. 数据流
 
 ```
-用户在 src/finproof/qa/processor.py 提出比较问题
+用户在 finproof/qa/processor.py 提出比较问题
         │
         ▼
-src/finproof/qa/processor.py:510  APIProcessor.get_rephrased_questions()
+finproof/qa/processor.py:510  APIProcessor.get_rephrased_questions()
         │           使用 RephrasedQuestionsPrompt.system_prompt (prompts.py:67)
         │                + user_prompt (prompts.py:66) + RephrasedQuestions (prompts.py:30)
         ▼
-拆分后的单公司问题 ──▶ src/finproof/qa/processor.py:191 get_answer_from_rag_context()
+拆分后的单公司问题 ──▶ finproof/qa/processor.py:191 get_answer_from_rag_context()
         │
         ▼
-src/finproof/llm/api.py:464 _build_rag_context_prompts(schema)
+finproof/llm/api.py:464 _build_rag_context_prompts(schema)
         │   schema="name"      → prompts.py:93–135  (NamePrompt)
         │   schema="number"    → prompts.py:139–231 (NumberPrompt)
         │   schema="boolean"   → prompts.py:235–273 (BooleanPrompt)
@@ -170,9 +170,9 @@ src/finproof/llm/api.py:464 _build_rag_context_prompts(schema)
         │   schema="string"    → prompts.py:469–508 (StringPrompt)
         │   provider=="ibm"/"gemini" 时取 system_prompt_with_schema，否则取 system_prompt
         ▼
-LLM ──非法 JSON──▶ src/finproof/llm/api.py:228/303 AnswerSchemaFixPrompt (prompts.py:390–410) ──▶ 合法 JSON
+LLM ──非法 JSON──▶ finproof/llm/api.py:228/303 AnswerSchemaFixPrompt (prompts.py:390–410) ──▶ 合法 JSON
 
-另路：src/finproof/retrieval/reranking.py:124–127 ◀── RerankingPrompt (prompts.py:415–456) + RetrievalRanking* (prompts.py:458–467)
+另路：finproof/retrieval/reranking.py:124–127 ◀── RerankingPrompt (prompts.py:415–456) + RetrievalRanking* (prompts.py:458–467)
 ```
 
 ---
@@ -181,10 +181,10 @@ LLM ──非法 JSON──▶ src/finproof/llm/api.py:228/303 AnswerSchemaFixPr
 
 | 类别 | 内容 | 说明 |
 |---|---|---|
-| 第三方库（导入） | `pydantic==2.9.2`（`BaseModel`, `Field`） | `src/finproof/llm/prompts.py:1` |
-| 第三方库（导入） | `typing`（`Literal`, `List`, `Union`） | `src/finproof/llm/prompts.py:2`；`Union[bool]` 等价于 `bool` |
-| 标准库 | `inspect` | `src/finproof/llm/prompts.py:3`，仅用于 `inspect.getsource(AnswerSchema)` 抓 Schema 源码 |
-| 标准库 | `re` | `src/finproof/llm/prompts.py:4`，仅用于 `re.sub(r"^ {4}", "", ...)` 去掉 4 空格缩进 |
+| 第三方库（导入） | `pydantic==2.9.2`（`BaseModel`, `Field`） | `finproof/llm/prompts.py:1` |
+| 第三方库（导入） | `typing`（`Literal`, `List`, `Union`） | `finproof/llm/prompts.py:2`；`Union[bool]` 等价于 `bool` |
+| 标准库 | `inspect` | `finproof/llm/prompts.py:3`，仅用于 `inspect.getsource(AnswerSchema)` 抓 Schema 源码 |
+| 标准库 | `re` | `finproof/llm/prompts.py:4`，仅用于 `re.sub(r"^ {4}", "", ...)` 去掉 4 空格缩进 |
 | 项目内模块 | **无** | prompts.py 是叶子依赖，不 import `src/` 下任何模块 |
 | 环境变量 | **无** | 纯常量，不读环境 |
 | 文件/目录路径 | **无** | 不读写磁盘 |
@@ -206,16 +206,16 @@ pydantic_schema = re.sub(r"^ {4}", "", inspect.getsource(AnswerSchema), flags=re
 
 | 调用点 | 内容 |
 |---|---|
-| `src/finproof/llm/api.py:10` | `from llm import prompts as prompts`（唯一的项目内导入方之一） |
-| `src/finproof/llm/api.py:228`, `:234` | `AnswerSchemaFixPrompt.user_prompt.format(...)` / `.system_prompt` |
-| `src/finproof/llm/api.py:303`, `:304`, `:311` | 同上（另一条修复路径） |
-| `src/finproof/llm/api.py:413–422` | `get_answer_from_rag_context` → 调 `_build_rag_context_prompts` 取 system/user prompt |
-| `src/finproof/llm/api.py:464–501` | `_build_rag_context_prompts`：按 schema 字符串映射到 `NamePrompt:469`、`NumberPrompt:474`、`BooleanPrompt:479`、`NamesPrompt:484`、`ComparativePrompt:489`、`StringPrompt:495`（均取 `.system_prompt[_with_schema]` / `.AnswerSchema` / `.user_prompt`） |
-| `src/finproof/llm/api.py:503–518` | `get_rephrased_questions` 用 `RephrasedQuestionsPrompt`（`:506` system、`:507` user、`:512` response_format） |
-| `src/finproof/retrieval/reranking.py:9` | `from llm import prompts as prompts` |
-| `src/finproof/retrieval/reranking.py:124–125` | 绑定 `RerankingPrompt.system_prompt_rerank_single_block` / `_multiple_blocks` |
-| `src/finproof/retrieval/reranking.py:126–127` | 绑定 `RetrievalRankingSingleBlock` / `RetrievalRankingMultipleBlocks` |
-| 间接上游 | `src/finproof/qa/processor.py:191`（单公司问答）、`:510`（比较问题重写）、`:558`（比较结论）——它们调的是 `APIProcessor`，不是直接 import prompts |
+| `finproof/llm/api.py:10` | `from finproof.llm import prompts as prompts`（唯一的项目内导入方之一） |
+| `finproof/llm/api.py:228`, `:234` | `AnswerSchemaFixPrompt.user_prompt.format(...)` / `.system_prompt` |
+| `finproof/llm/api.py:303`, `:304`, `:311` | 同上（另一条修复路径） |
+| `finproof/llm/api.py:413–422` | `get_answer_from_rag_context` → 调 `_build_rag_context_prompts` 取 system/user prompt |
+| `finproof/llm/api.py:464–501` | `_build_rag_context_prompts`：按 schema 字符串映射到 `NamePrompt:469`、`NumberPrompt:474`、`BooleanPrompt:479`、`NamesPrompt:484`、`ComparativePrompt:489`、`StringPrompt:495`（均取 `.system_prompt[_with_schema]` / `.AnswerSchema` / `.user_prompt`） |
+| `finproof/llm/api.py:503–518` | `get_rephrased_questions` 用 `RephrasedQuestionsPrompt`（`:506` system、`:507` user、`:512` response_format） |
+| `finproof/retrieval/reranking.py:9` | `from finproof.llm import prompts as prompts` |
+| `finproof/retrieval/reranking.py:124–125` | 绑定 `RerankingPrompt.system_prompt_rerank_single_block` / `_multiple_blocks` |
+| `finproof/retrieval/reranking.py:126–127` | 绑定 `RetrievalRankingSingleBlock` / `RetrievalRankingMultipleBlocks` |
+| 间接上游 | `finproof/qa/processor.py:191`（单公司问答）、`:510`（比较问题重写）、`:558`（比较结论）——它们调的是 `APIProcessor`，不是直接 import prompts |
 
 ### 下游（它调用谁）
 
@@ -229,11 +229,11 @@ pydantic_schema = re.sub(r"^ {4}", "", inspect.getsource(AnswerSchema), flags=re
 
 ## 6. 注意事项 / 坑
 
-- **`RephrasedQuestionsPrompt.pydantic_schema` 与真实模型是两份定义**（`src/finproof/llm/prompts.py:34-43` vs `:25-32`）：改了 `RephrasedQuestion`/`RephrasedQuestions` 字段后，若不同步改手写字符串，发给 LLM 的 schema 文本会与实际 `response_format` 不一致。
-- **`build_system_prompt` 第 12 行 `if schema:` 是死分支**（`src/finproof/llm/prompts.py:9` 已把 `schema` 赋为非空 f-string，故第 12 行恒真）；同理当 `pydantic_schema=""` 时仍会拼出一个「空 Schema」段落，而不是省略。
+- **`RephrasedQuestionsPrompt.pydantic_schema` 与真实模型是两份定义**（`finproof/llm/prompts.py:34-43` vs `:25-32`）：改了 `RephrasedQuestion`/`RephrasedQuestions` 字段后，若不同步改手写字符串，发给 LLM 的 schema 文本会与实际 `response_format` 不一致。
+- **`build_system_prompt` 第 12 行 `if schema:` 是死分支**（`finproof/llm/prompts.py:9` 已把 `schema` 赋为非空 f-string，故第 12 行恒真）；同理当 `pydantic_schema=""` 时仍会拼出一个「空 Schema」段落，而不是省略。
 - **Schema 文本靠 `inspect.getsource` 抓取源码**（`:116`、`:197`、`:255`、`:310`、`:368`、`:489`）：若这些类经 `exec`、动态生成或打包后源码不可得，`inspect.getsource` 会抛 `OSError`；目前均为普通类定义，安全。
-- **`Union[bool]` 是冗余写法**（`src/finproof/llm/prompts.py:251`）：`Union` 单成员等价于 `bool`，不构成 bug 但语义上会误导读者以为存在多种类型。
-- **`Union[float, int, ...]` 的类型顺序风险**（`src/finproof/llm/prompts.py:169`）：`float` 在前，Pydantic v2 智能联合可能把整数答案保留为 `int`，但对 `18500342000` 这类大整数若被转成 float 会丢精度；实际示例（`:210`）用的是 `int` 字面量，未观察到问题，但值得注意。
+- **`Union[bool]` 是冗余写法**（`finproof/llm/prompts.py:251`）：`Union` 单成员等价于 `bool`，不构成 bug 但语义上会误导读者以为存在多种类型。
+- **`Union[float, int, ...]` 的类型顺序风险**（`finproof/llm/prompts.py:169`）：`float` 在前，Pydantic v2 智能联合可能把整数答案保留为 `int`，但对 `18500342000` 这类大整数若被转成 float 会丢精度；实际示例（`:210`）用的是 `int` 字面量，未观察到问题，但值得注意。
 - **同一段 `relevant_pages` description 在 5 处逐字重复**（`:100-106`、`:161-167`、`:244-250`、`:478-483`、`:287-293`）：属复制粘贴，改一处需改多处。
 - **两个重排 system prompt 内容几乎完全重复**（`:416-435` vs `:437-456`），仅「一个 / 若干」措辞不同。
 - **`AnswerWithRAGContextStringPrompt` 与其它 Prompt 的 N/A 语义不一致**：string 类在无信息时**不返回 `'N/A'`**，而是返回一段「未找到答案」的文本（`:484-487`），下游若按 `final_answer == "N/A"` 判空会漏判。
@@ -274,4 +274,4 @@ from finproof.llm.prompts import build_system_prompt
 sp = build_system_prompt("你是助手。", "示例：{...}", "class X(BaseModel): ...")
 ```
 
-不可独立运行的部分：本模块没有 `if __name__ == "__main__"`，也没有任何实际问答入口——真正的调用入口是 `src/finproof/llm/api.py`（`_build_rag_context_prompts`、`get_rephrased_questions`）与 `src/finproof/retrieval/reranking.py`（`LLMReranker`）。
+不可独立运行的部分：本模块没有 `if __name__ == "__main__"`，也没有任何实际问答入口——真正的调用入口是 `finproof/llm/api.py`（`_build_rag_context_prompts`、`get_rephrased_questions`）与 `finproof/retrieval/reranking.py`（`LLMReranker`）。

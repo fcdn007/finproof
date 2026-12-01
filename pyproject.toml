@@ -24,10 +24,9 @@ dependencies = []
 finproof = "finproof.cli:cli"
 
 [tool.setuptools]
-package-dir = { "" = "src" }
+# 扁平布局：包直接位于仓库根目录，无需 package-dir
 
 [tool.setuptools.packages.find]
-where = ["src"]
 include = ["finproof*"]
 
 [tool.setuptools.package-data]

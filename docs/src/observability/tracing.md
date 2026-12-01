@@ -1,7 +1,7 @@
 # tracing.py 分析报告
 
 > 面向：要让每次问答/Agent 调用都出现在 LangSmith Tracing 里的开发者与运维
-> 覆盖：`src/finproof/observability/tracing.py`（98 行）及其在被追踪模块里的接入点、`.env` 配置
+> 覆盖：`finproof/observability/tracing.py`（98 行）及其在被追踪模块里的接入点、`.env` 配置
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -69,7 +69,7 @@
 
 ## 3. 数据流
 
-1. CLI 入口 `_maybe_trace(flag)`（`src/finproof/cli.py:12`）→ `init_tracing(force=…)`，打印项目与端点；
+1. CLI 入口 `_maybe_trace(flag)`（`finproof/cli.py:12`）→ `init_tracing(force=…)`，打印项目与端点；
 2. `@traced` 包裹的函数进入时创建 run、退出时结束 run（异常也会标红并 re-raise）；
 3. LLM 调用成功后 `trace_llm_usage()` 补 token 用量；
 4. SDK 后台批量 `POST /runs/multipart`（实测 202），页面数秒后出现。
@@ -87,22 +87,22 @@
 
 ## 5. 调用关系
 
-- 上游：`src/finproof/cli.py` 的 `_maybe_trace()`（`--trace / --no-trace`），或脚本里直接 `init_tracing()`。
+- 上游：`finproof/cli.py` 的 `_maybe_trace()`（`--trace / --no-trace`），或脚本里直接 `init_tracing()`。
 - 下游：`langsmith.traceable`、`langsmith.run_helpers.get_current_run_tree`、`langsmith.wrappers.wrap_openai`。
 
 被装饰的位置（`grep -n "@traced" src/`）：
 
 | 位置 | run_type | 名称 |
 |---|---|---|
-| `src/finproof/pipeline.py` | chain | `pipeline.answer_single_question` / `pipeline.answer_conversation` / `pipeline.ask_agent` |
-| `src/finproof/qa/processor.py` | chain | `qa.answer_one` / `qa.conversation` |
-| `src/finproof/retrieval/hybrid.py` | retriever | `retriever.hybrid` |
-| `src/finproof/retrieval/reranking.py` | chain / llm | `rerank.documents` / `llm.rerank` |
-| `src/finproof/llm/client.py` | llm | `llm.chat`（并上报 token） |
-| `src/finproof/llm/api.py` | llm | `llm.api`（并上报 token） |
-| `src/finproof/agent/planner.py` | chain | `agent.react`（openai 客户端经 `wrap_openai` 包装，LLM 调用自动成 run） |
-| `src/finproof/agent/tools.py` | tool | `tool.search_reports` 等 7 个 |
-| `src/finproof/agent/graph.py` | chain | `agent.hybrid` + `graph.assess/route/reactive_node/plan/execute/synthesize` |
+| `finproof/pipeline.py` | chain | `pipeline.answer_single_question` / `pipeline.answer_conversation` / `pipeline.ask_agent` |
+| `finproof/qa/processor.py` | chain | `qa.answer_one` / `qa.conversation` |
+| `finproof/retrieval/hybrid.py` | retriever | `retriever.hybrid` |
+| `finproof/retrieval/reranking.py` | chain / llm | `rerank.documents` / `llm.rerank` |
+| `finproof/llm/client.py` | llm | `llm.chat`（并上报 token） |
+| `finproof/llm/api.py` | llm | `llm.api`（并上报 token） |
+| `finproof/agent/planner.py` | chain | `agent.react`（openai 客户端经 `wrap_openai` 包装，LLM 调用自动成 run） |
+| `finproof/agent/tools.py` | tool | `tool.search_reports` 等 7 个 |
+| `finproof/agent/graph.py` | chain | `agent.hybrid` + `graph.assess/route/reactive_node/plan/execute/synthesize` |
 
 ## 6. 注意事项 / 坑
 
@@ -123,8 +123,8 @@
 # 常开：.env 里配好三件套
 #   LANGSMITH_API_KEY / LANGSMITH_ENDPOINT / LANGCHAIN_TRACING_V2=true
 # 临时打开 / 关闭
-python main.py agent "中芯国际2024年营业收入是多少？" --mode reactive --trace
-python main.py chat --session demo --no-trace
+finproof agent "中芯国际2024年营业收入是多少？" --mode reactive --trace
+finproof chat --session demo --no-trace
 ```
 
 ```python

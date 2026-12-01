@@ -9,10 +9,10 @@ from typing import Any, List
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 
-from app.api.deps import require_token
+from app.api.deps import get_current_user
 from app.core.config import Settings, get_settings
 
-router = APIRouter(prefix="/eval", tags=["evaluation"], dependencies=[Depends(require_token)])
+router = APIRouter(prefix="/eval", tags=["evaluation"], dependencies=[Depends(get_current_user)])
 
 
 @router.get("/sets")

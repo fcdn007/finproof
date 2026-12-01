@@ -119,7 +119,7 @@ class Pipeline:
         # 下载Docling所需模型，避免首次运行时自动下载
         logging.basicConfig(level=logging.DEBUG)
         parser = PDFParser(output_dir=here())
-        parser.parse_and_export(input_doc_paths=[here() / "src" / "finproof" / "dummy_report.pdf"])
+        parser.parse_and_export(input_doc_paths=[here() / "finproof" / "dummy_report.pdf"])
 
     def parse_pdf_reports_parallel(self, chunk_size: int = 2, max_workers: int = 10):
         """多进程并行解析PDF报告，提升处理效率
@@ -500,7 +500,7 @@ class Pipeline:
 
         BM25 倒排索引的条目数必须与 chunks 数量一一对应，否则
         HybridRetriever 会拿旧索引里的下标去取新 chunks，报
-        `IndexError: list index out of range`（src/finproof/retrieval.py:78）。
+        `IndexError: list index out of range`（finproof/retrieval/hybrid.py:115）。
         典型触发场景：换了解析器（Docling → MinerU）导致 chunks 数量变化，
         而 bm25_dbs 目录还在，旧的「库存在就跳过」判断会漏建。
         """

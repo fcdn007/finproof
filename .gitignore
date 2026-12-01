@@ -25,6 +25,8 @@ eggs/
 .eggs/
 lib/
 lib64/
+# 但 web/src/lib 是前端源码，不能被上面的 lib/ 误伤
+!web/src/lib/
 parts/
 sdist/
 var/
@@ -44,6 +46,9 @@ MANIFEST
 # Installer logs
 pip-log.txt
 pip-delete-this-directory.txt
+
+# 一键启动脚本（start-all.sh / start-all.ps1）的运行日志
+logs/
 
 # Unit test / coverage reports
 htmlcov/
@@ -175,7 +180,7 @@ cython_debug/
 data/stock_data/debug_data/
 # faiss 向量库与分块报告
 data/stock_data/databases/
-# docling 冒烟测试产物（main.py download-models 生成）
+# docling 冒烟测试产物（finproof download-models 生成）
 dummy_report.json
 # pdf_parsing 默认输出目录
 parsed_pdfs/
@@ -191,6 +196,7 @@ reference/
 # 分级记忆与评估产物（本地运行生成）
 data/stock_data/memory/
 data/stock_data/evaluation/
+data/stock_data/auth/
 .docker-tmp/
 
 # 从历史会话提炼的 skill 草稿（本地生成）
@@ -208,6 +214,7 @@ web/node_modules/
 web/.next/
 web/out/
 web/next-env.d.ts
+*.tsbuildinfo
 .npm-cache/
 
 # 本地验证产物（浏览器截图 / npm 缓存 / Playwright 浏览器）

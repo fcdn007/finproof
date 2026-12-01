@@ -8,10 +8,10 @@ from typing import Any, List
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 
-from app.api.deps import get_pipeline, require_token
+from app.api.deps import get_current_user, get_pipeline
 from app.core.config import Settings, get_settings
 
-router = APIRouter(prefix="/kb", tags=["knowledge-base"], dependencies=[Depends(require_token)])
+router = APIRouter(prefix="/kb", tags=["knowledge-base"], dependencies=[Depends(get_current_user)])
 
 
 @router.get("/stats")

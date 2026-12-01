@@ -1,7 +1,7 @@
 # long_term.py 分析报告
 
 > 面向：需要理解「跨会话的事实记忆存在哪、怎么召回」「ES 不可用时为什么还能跑」「中文为什么能命中、FTS5 的 token 怎么切」「召回结果怎么带着 `msg-NNN` 编号回到原话」的开发者，以及要排查「ES 建索引失败」「长期记忆搜不到/重复」的人。
-> 覆盖：`src/finproof/memory/long_term.py`（483 行），即长期记忆层：`MemoryHit`、`MemoryStore` 抽象、ES 与 SQLite+FTS5 两种后端、编号回填、后端选择与降级。
+> 覆盖：`finproof/memory/long_term.py`（516 行），即长期记忆层：`MemoryHit`、`MemoryStore` 抽象、ES 与 SQLite+FTS5 两种后端、编号回填、后端选择与降级。
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -29,8 +29,8 @@ MemoryStore(106)  index_turns(session_id, turns)            search(query, sessio
 - **是什么**：长期记忆的**存储与检索层**。定义统一接口（写一批 turn、按 query 召回、计数、按会话删除、关闭），
   提供 ES 与 SQLite/FTS5 两个实现，并负责「探活 → 建索引/选分词器 → 不可用时降级」；两种实现都把
   `msg_id`（短期归档编号）随原文落库，检索时回填到 `MemoryHit`。
-- **不是什么**：不决定何时写、写什么（`MemoryManager.record_turn` 组装 turn dict 并给编号，`src/finproof/memory/manager.py:194`）；
-  不拼 prompt、不做摘要（`src/finproof/memory/short_term.py`、`manager.py:97`）；不做 embedding 语义召回（纯词法 `multi_match` / `MATCH`）；
+- **不是什么**：不决定何时写、写什么（`MemoryManager.record_turn` 组装 turn dict 并给编号，`finproof/memory/manager.py:194`）；
+  不拼 prompt、不做摘要（`finproof/memory/short_term.py`、`manager.py:97`）；不做 embedding 语义召回（纯词法 `multi_match` / `MATCH`）；
   不管理会话文件；不做 rerank。
 
 | 符号 | 行号 | 类型 | 职责 |
@@ -70,75 +70,75 @@ MemoryStore(106)  index_turns(session_id, turns)            search(query, sessio
 `__init__`（142–153）：`self.url = url.rstrip("/")`（148）、`index`（149）、`timeout=5.0`（150）、`_ready=False`（151）、`_analyzer="ik_max_word"`（152，默认乐观值）、`_probe_error=""`（153）；**构造不发请求**。
 
 **`available()`（156–165）**
-- `src/finproof/memory/long_term.py:158` `requests.get(self.url, timeout=2.0)` 探的是**集群根路径**，不是索引。
-- `src/finproof/memory/long_term.py:159–161` `status_code < 500` 就认为「ES 在」，继续 `_ensure_index()` 并返回 `_ready`；**401/403 也会进入建索引流程**，真实原因被覆盖。
-- `src/finproof/memory/long_term.py:162–164` `>=500` 记 `HTTP {code}`，异常记 `"{类型名}: {消息}"`，均返回 `False`。
+- `finproof/memory/long_term.py:158` `requests.get(self.url, timeout=2.0)` 探的是**集群根路径**，不是索引。
+- `finproof/memory/long_term.py:159–161` `status_code < 500` 就认为「ES 在」，继续 `_ensure_index()` 并返回 `_ready`；**401/403 也会进入建索引流程**，真实原因被覆盖。
+- `finproof/memory/long_term.py:162–164` `>=500` 记 `HTTP {code}`，异常记 `"{类型名}: {消息}"`，均返回 `False`。
 
 **`_ensure_index()`（167–180）**
-- `src/finproof/memory/long_term.py:168–172` `HEAD {url}/{index}`，`200` 直接 `_ready=True` 返回；**不校验索引实际 mapping**，`_analyzer` 仍是 `ik_max_word`，即使索引当初用 standard 建。
-- `src/finproof/memory/long_term.py:174–179` 依次 PUT `_IK_MAPPING`、`_STANDARD_MAPPING`（没装 IK 插件时 ES 报 `mapper_parsing_exception`）；`200/201` 视为成功；
+- `finproof/memory/long_term.py:168–172` `HEAD {url}/{index}`，`200` 直接 `_ready=True` 返回；**不校验索引实际 mapping**，`_analyzer` 仍是 `ik_max_word`，即使索引当初用 standard 建。
+- `finproof/memory/long_term.py:174–179` 依次 PUT `_IK_MAPPING`、`_STANDARD_MAPPING`（没装 IK 插件时 ES 报 `mapper_parsing_exception`）；`200/201` 视为成功；
   `177` 用 `mapping is _IK_MAPPING` 的对象身份选分词器，`_STANDARD_MAPPING` 是 74 行深拷贝出的独立对象，判断成立。
-- `src/finproof/memory/long_term.py:180` 两次都失败时 `_probe_error = f"建索引失败: HTTP {code} {text[:200]}"`。
+- `finproof/memory/long_term.py:180` 两次都失败时 `_probe_error = f"建索引失败: HTTP {code} {text[:200]}"`。
 
 **`index_turns(session_id, turns) -> int`（191–225）**
-- `src/finproof/memory/long_term.py:192–193` `_ready` 为假直接返回 `0`（静默丢弃，不报错）。
-- `src/finproof/memory/long_term.py:197–206` 每条组装 `session_id`/`turn_id`/`msg_id`/`ts`/`role`/`kind`/`company`/`text`；`199` `turn_id` 缺省 `f"{session_id}-{int(time.time() * 1000)}-{count}"`；**`200` `msg_id` 直接取 `turn.get("msg_id", "")`**；`201` `ts` 经 `_epoch_millis`。
-- `src/finproof/memory/long_term.py:207–208` 空 `text` 跳过；`209–210` 每条塞两行 NDJSON：`{"index": {"_index": ...}}` + 文档。
-- `src/finproof/memory/long_term.py:214–220` body 末尾补 `\n`（bulk 协议要求），POST `_bulk`，`timeout * 2`，`Content-Type: application/x-ndjson`。
-- `src/finproof/memory/long_term.py:221–222` `>=300` 抛 `RuntimeError("ES 写入失败: HTTP ...")`——**本模块唯一向上抛的写路径**（由 `manager.record_turn` 捕获）。
-- `src/finproof/memory/long_term.py:223` `written = self._bulk_ok(res, count)`（见 227–240）；`224` 每批写完立刻 POST `_refresh`（同步刷新），失败不影响返回值；`225` 返回**真实成功条数**。action 为 `"index"` 且**不给 `_id`**，重复提交会累积重复文档。
+- `finproof/memory/long_term.py:192–193` `_ready` 为假直接返回 `0`（静默丢弃，不报错）。
+- `finproof/memory/long_term.py:197–206` 每条组装 `session_id`/`turn_id`/`msg_id`/`ts`/`role`/`kind`/`company`/`text`；`199` `turn_id` 缺省 `f"{session_id}-{int(time.time() * 1000)}-{count}"`；**`200` `msg_id` 直接取 `turn.get("msg_id", "")`**；`201` `ts` 经 `_epoch_millis`。
+- `finproof/memory/long_term.py:207–208` 空 `text` 跳过；`209–210` 每条塞两行 NDJSON：`{"index": {"_index": ...}}` + 文档。
+- `finproof/memory/long_term.py:214–220` body 末尾补 `\n`（bulk 协议要求），POST `_bulk`，`timeout * 2`，`Content-Type: application/x-ndjson`。
+- `finproof/memory/long_term.py:221–222` `>=300` 抛 `RuntimeError("ES 写入失败: HTTP ...")`——**本模块唯一向上抛的写路径**（由 `manager.record_turn` 捕获）。
+- `finproof/memory/long_term.py:223` `written = self._bulk_ok(res, count)`（见 227–240）；`224` 每批写完立刻 POST `_refresh`（同步刷新），失败不影响返回值；`225` 返回**真实成功条数**。action 为 `"index"` 且**不给 `_id`**，重复提交会累积重复文档。
 
 **`_bulk_ok`（227–240）**：ES 的 `_bulk` 即使全部条目失败也回 200，这里统计 `items[*].index.status`；
 `236–239` 成功数不足时打印 `[记忆] ES 写入部分失败：成功 N/M 条；示例原因：…` 并返回真实成功数。
 
 **`search(query, session_id=None, top_k=5)`（243–275）**
-- `src/finproof/memory/long_term.py:244–245` `_ready` 为假或 query 去空白为空 → `[]`。
-- `src/finproof/memory/long_term.py:246–257` body：`size=top_k` + `bool.must` 的 `multi_match`（`fields=["text"]`、`type="best_fields"`）；传了 `session_id` 才加 `term` filter（`manager.build_context` 不传，故默认跨会话召回）。
-- `src/finproof/memory/long_term.py:258–260` `>=300` 返回 `[]`（静默失败，与写入不对称）。
-- `src/finproof/memory/long_term.py:262–274` 逐条构造 `MemoryHit`：`score=float(_score or 0.0)`（267）、`ts` 从毫秒 ÷1000 还原成秒（270）、**`msg_id=src.get("msg_id", "")`（271）**、`meta` **只装 `kind`**（272），`company` 丢失。
+- `finproof/memory/long_term.py:244–245` `_ready` 为假或 query 去空白为空 → `[]`。
+- `finproof/memory/long_term.py:246–257` body：`size=top_k` + `bool.must` 的 `multi_match`（`fields=["text"]`、`type="best_fields"`）；传了 `session_id` 才加 `term` filter（`manager.build_context` 不传，故默认跨会话召回）。
+- `finproof/memory/long_term.py:258–260` `>=300` 返回 `[]`（静默失败，与写入不对称）。
+- `finproof/memory/long_term.py:262–274` 逐条构造 `MemoryHit`：`score=float(_score or 0.0)`（267）、`ts` 从毫秒 ÷1000 还原成秒（270）、**`msg_id=src.get("msg_id", "")`（271）**、`meta` **只装 `kind`**（272），`company` 丢失。
 
 **`count` / `delete_session` / `close`（277–299）**：`count` 打 `_count`（280），非 200 返回 0；`delete_session` body 为 `{"query": {"term": {"session_id": ...}}}`（288），返回 `deleted`（296）；`close` 空实现。
 
 ### 2.4 `SQLiteMemoryStore(path=DEFAULT_SQLITE_PATH)`（305–457）
 
 **`__init__`（314–336）**
-- `src/finproof/memory/long_term.py:315–317` `Path(path)`、建父目录、`sqlite3.connect`（默认 `check_same_thread=True`）。
-- `src/finproof/memory/long_term.py:320–324` 建 `fts5(tokens, text, session_id UNINDEXED, role UNINDEXED, ts UNINDEXED, kind UNINDEXED, tokenize='unicode61')`：只有 `tokens`、`text` 参与全文索引。
-- `src/finproof/memory/long_term.py:325–331` `except sqlite3.OperationalError` → `_fts=False`，改建普通表 `memory(tokens TEXT, text TEXT, session_id TEXT, role TEXT, ts REAL, kind TEXT)`；**任何** OperationalError（含磁盘满、库被锁）都被误判成「没带 FTS5」。
-- `src/finproof/memory/long_term.py:332–335` **编号旁表**：`CREATE TABLE IF NOT EXISTS memory_ids (rowid INTEGER PRIMARY KEY, msg_id TEXT)`。
+- `finproof/memory/long_term.py:315–317` `Path(path)`、建父目录、`sqlite3.connect`（默认 `check_same_thread=True`）。
+- `finproof/memory/long_term.py:320–324` 建 `fts5(tokens, text, session_id UNINDEXED, role UNINDEXED, ts UNINDEXED, kind UNINDEXED, tokenize='unicode61')`：只有 `tokens`、`text` 参与全文索引。
+- `finproof/memory/long_term.py:325–331` `except sqlite3.OperationalError` → `_fts=False`，改建普通表 `memory(tokens TEXT, text TEXT, session_id TEXT, role TEXT, ts REAL, kind TEXT)`；**任何** OperationalError（含磁盘满、库被锁）都被误判成「没带 FTS5」。
+- `finproof/memory/long_term.py:332–335` **编号旁表**：`CREATE TABLE IF NOT EXISTS memory_ids (rowid INTEGER PRIMARY KEY, msg_id TEXT)`。
   注释（332）写明原因：**FTS5 虚拟表不支持 `ALTER TABLE ADD COLUMN`**，所以编号不能加进 `memory`，只能按 rowid 挂在旁表。
-- `src/finproof/memory/long_term.py:336` 两条 DDL 一起 `commit`。
+- `finproof/memory/long_term.py:336` 两条 DDL 一起 `commit`。
 
 **`index_turns`（341–374）**
-- `src/finproof/memory/long_term.py:347–357` 组装七元组：`tokens`、`text`、`session_id`、`role`、`ts`、`kind`、**`msg_id`**（355）；`344–346` 空文本跳过。
-- `src/finproof/memory/long_term.py:362–365` 逐条 `INSERT INTO memory (tokens, text, session_id, role, ts, kind) VALUES (?,?,?,?,?,?)`，只写前六列。
-- `src/finproof/memory/long_term.py:366–372` `msg_id = row[6]`；非空时 `INSERT OR REPLACE INTO memory_ids (rowid, msg_id)`，**rowid 取 `cursor.lastrowid`**——编号与原文靠这个 rowid 对齐。
-- `src/finproof/memory/long_term.py:373–374` 一次 `commit`，返回写入行数。**不去重、不按 session 覆盖**。
+- `finproof/memory/long_term.py:347–357` 组装七元组：`tokens`、`text`、`session_id`、`role`、`ts`、`kind`、**`msg_id`**（355）；`344–346` 空文本跳过。
+- `finproof/memory/long_term.py:362–365` 逐条 `INSERT INTO memory (tokens, text, session_id, role, ts, kind) VALUES (?,?,?,?,?,?)`，只写前六列。
+- `finproof/memory/long_term.py:366–372` `msg_id = row[6]`；非空时 `INSERT OR REPLACE INTO memory_ids (rowid, msg_id)`，**rowid 取 `cursor.lastrowid`**——编号与原文靠这个 rowid 对齐。
+- `finproof/memory/long_term.py:373–374` 一次 `commit`，返回写入行数。**不去重、不按 session 覆盖**。
 
 **`search`（376–415）**
-- `src/finproof/memory/long_term.py:377–379` 查询同样走 `tokenize_for_bm25`，切不出 token 直接 `[]`。
+- `finproof/memory/long_term.py:377–379` 查询同样走 `tokenize_for_bm25`，切不出 token 直接 `[]`。
 - FTS 分支 `380–392`：`match = " OR ".join(f'"{t}"' for t in tokens)`——每 token 加引号，避免 `AND/OR/NEAR/*` 被当语法；
   SQL 为 `SELECT rowid, text, session_id, role, ts, kind, bm25(memory) AS s FROM memory WHERE memory MATCH ?`（382），可选 `AND session_id = ?`，末尾 `ORDER BY s LIMIT ?`；
   `389–392` 执行报 `OperationalError` 时 `rows=[]`。
 - LIKE 分支 `393–402`：`like = f"%{query[:40]}%"`，只对 `text` 做子串匹配，**不转义 `%`/`_`、不分词**，`score` 恒 0。
-- `src/finproof/memory/long_term.py:403` `msg_ids = self._msg_ids([r[0] for r in rows])`——**检索后批量 JOIN 回填编号**。
-- `src/finproof/memory/long_term.py:404–415` 统一成 `MemoryHit`，`score=float(-(r[6] or 0.0))`（407）：`bm25()` 返回「越小越相关」的负值，取负变正分；LIKE 分支 `r[6]=0` 故全为 `0.0`；**`msg_id=msg_ids.get(r[0], "")`（411）**，`meta={"kind": r[5]}`（412）。
+- `finproof/memory/long_term.py:403` `msg_ids = self._msg_ids([r[0] for r in rows])`——**检索后批量 JOIN 回填编号**。
+- `finproof/memory/long_term.py:404–415` 统一成 `MemoryHit`，`score=float(-(r[6] or 0.0))`（407）：`bm25()` 返回「越小越相关」的负值，取负变正分；LIKE 分支 `r[6]=0` 故全为 `0.0`；**`msg_id=msg_ids.get(r[0], "")`（411）**，`meta={"kind": r[5]}`（412）。
 
 **`_msg_ids(rowids)`（417–428）**：空列表直接 `{}`；否则 `SELECT rowid, msg_id FROM memory_ids WHERE rowid IN (?,?…)`（423–425）；
 `sqlite3.Error` 返回 `{}`（426–427）。用单条 IN 查询而不是逐行查，避免 top_k 条召回打 N 次库。
 
 **`count` / `delete_session` / `close`（430–457）**
-- `src/finproof/memory/long_term.py:430–434` `COUNT(*)`，`sqlite3.Error` 返回 0。
-- `src/finproof/memory/long_term.py:436–451` `delete_session` 先收集该会话的 rowid（438–443），`DELETE FROM memory WHERE session_id = ?`（444），
+- `finproof/memory/long_term.py:430–434` `COUNT(*)`，`sqlite3.Error` 返回 0。
+- `finproof/memory/long_term.py:436–451` `delete_session` 先收集该会话的 rowid（438–443），`DELETE FROM memory WHERE session_id = ?`（444），
   **再按同一批 rowid 清 `memory_ids`（445–447）**，`commit` 后返回 `len(rowids)`（448–449）；`sqlite3.Error` 返回 0。
-- `src/finproof/memory/long_term.py:453–457` `close` 吞 `sqlite3.Error`。
+- `finproof/memory/long_term.py:453–457` `close` 吞 `sqlite3.Error`。
 
 ### 2.5 `build_memory_store(prefer="auto", **kwargs) -> MemoryStore`（460–483）
 
-- `src/finproof/memory/long_term.py:465` `prefer = (prefer or "auto").lower()`。
-- `src/finproof/memory/long_term.py:466–473` `es` / `elasticsearch`：构造 `ElasticsearchMemoryStore(**kwargs)` 并 `available()`，失败抛 `RuntimeError`，消息带 `probe_error` 与「改用 `prefer='sqlite'`」提示——**唯一显式失败的分支**。
-- `src/finproof/memory/long_term.py:474–482` `auto`：**构造时不传 kwargs**（`ElasticsearchMemoryStore()`，475），成功即返回；失败 `print` 一行降级提示（478–481，走 stdout，不是 logging），再 `SQLiteMemoryStore(**kwargs)`；提示里写死常量 `DEFAULT_SQLITE_PATH`，kwargs 换了 `path` 也照旧打印旧路径。
-- `src/finproof/memory/long_term.py:483` 其余任何值（含拼错的 `"postgres"`）一律返回 `SQLiteMemoryStore(**kwargs)`，**不校验、不告警**。
+- `finproof/memory/long_term.py:465` `prefer = (prefer or "auto").lower()`。
+- `finproof/memory/long_term.py:466–473` `es` / `elasticsearch`：构造 `ElasticsearchMemoryStore(**kwargs)` 并 `available()`，失败抛 `RuntimeError`，消息带 `probe_error` 与「改用 `prefer='sqlite'`」提示——**唯一显式失败的分支**。
+- `finproof/memory/long_term.py:474–482` `auto`：**构造时不传 kwargs**（`ElasticsearchMemoryStore()`，475），成功即返回；失败 `print` 一行降级提示（478–481，走 stdout，不是 logging），再 `SQLiteMemoryStore(**kwargs)`；提示里写死常量 `DEFAULT_SQLITE_PATH`，kwargs 换了 `path` 也照旧打印旧路径。
+- `finproof/memory/long_term.py:483` 其余任何值（含拼错的 `"postgres"`）一律返回 `SQLiteMemoryStore(**kwargs)`，**不校验、不告警**。
 
 ## 3. 数据流
 
@@ -163,23 +163,23 @@ build_context(question) → search(question, top_k=3)                          (
 |---|---|
 | 第三方库 | `requests`（25，ES 直连；刻意不用 `elasticsearch` 客户端，见 136–137 注释） |
 | 标准库 | `json`(16)、`os`(17)、`sqlite3`(18)、`time`(19)、`datetime`(20)、`dataclasses`(21)、`pathlib`(22)、`typing`(23) |
-| 项目内模块 | `indexing.tokenization.tokenize_for_bm25`（27；实现 `src/finproof/indexing/tokenization.py:12`，CJK 重叠二元组 + 非 CJK 按空白切） |
+| 项目内模块 | `indexing.tokenization.tokenize_for_bm25`（27；实现 `finproof/indexing/tokenization.py:12`，CJK 重叠二元组 + 非 CJK 按空白切） |
 | 环境变量 | `ES_URL`(29)、`FINPROOF_MEMORY_INDEX`(30) |
 | 文件路径 | `DEFAULT_SQLITE_PATH`(31–33) = `<repo>/data/stock_data/memory/long_term.db`，`__init__` 自动建父目录(316) |
 | 常量/阈值 | ES 探活 2.0s(158)、其余 `timeout=5.0`(150)、bulk/删除 `timeout*2`(219/292)；`ik_max_word`+`ik_smart`(66–67)；`raw` keyword `ignore_above: 512`(68)；FTS5 `unicode61`(323)；秒/毫秒分界 `1e11`(45) |
 
 ## 5. 调用关系
 
-- `src/finproof/memory/__init__.py:13–19` 重新导出 `ElasticsearchMemoryStore, MemoryHit, MemoryStore, SQLiteMemoryStore, build_memory_store`（`__all__` 32–36）。
-- `src/finproof/memory/manager.py:19` import；`51` `build_memory_store(prefer)`；`139` `search(question, top_k=…)`；`194` `index_turns(...)`（turn dict 里带 `msg_id`，`manager.py:202`/`209`）；
+- `finproof/memory/__init__.py:13–19` 重新导出 `ElasticsearchMemoryStore, MemoryHit, MemoryStore, SQLiteMemoryStore, build_memory_store`（`__all__` 32–36）。
+- `finproof/memory/manager.py:19` import；`51` `build_memory_store(prefer)`；`139` `search(question, top_k=…)`；`194` `index_turns(...)`（turn dict 里带 `msg_id`，`manager.py:202`/`209`）；
   `254` `count()`；`271` `delete_session(...)`；`280` `close()`。
-- `src/finproof/qa/processor.py:590` / `:612` 间接经由 `MemoryManager`，不直接 import。
-- 它调用谁：`requests`、`sqlite3`、`src/finproof/indexing/tokenization.py:12`。
+- `finproof/qa/processor.py:590` / `:612` 间接经由 `MemoryManager`，不直接 import。
+- 它调用谁：`requests`、`sqlite3`、`finproof/indexing/tokenization.py:12`。
 - 当前仓库无 `tests/`，本模块无测试覆盖。
 
 ## 6. 注意事项 / 坑
 
-1. **`auto` 分支吞掉 kwargs**：`src/finproof/memory/long_term.py:475` 是 `ElasticsearchMemoryStore()`，`url=`/`index=` 只对 `prefer="es"` 生效。
+1. **`auto` 分支吞掉 kwargs**：`finproof/memory/long_term.py:475` 是 `ElasticsearchMemoryStore()`，`url=`/`index=` 只对 `prefer="es"` 生效。
 2. **降级提示打印常量路径**（480），kwargs 换 `path` 时会误导；用 `print` 而非 logging。
 3. **未知 `prefer` 静默当 sqlite**（483），拼错后端名不报错。
 4. **`available()` 对 401/403 也继续建索引**（159），原始状态码被 `_probe_error` 覆盖。

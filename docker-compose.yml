@@ -7,7 +7,7 @@ services:
       dockerfile: docker/Dockerfile.api
     env_file: .env
     environment:
-      - PYTHONPATH=/app/backend:/app/src
+      - PYTHONPATH=/app/backend:/app
     volumes:
       - ./data:/app/data
     expose:

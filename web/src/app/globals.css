@@ -31,8 +31,8 @@ body {
   color: var(--text);
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   -webkit-font-smoothing: antialiased;
-  /* 中文正文统一加一点点字距，避免密排发闷（拉丁字符几乎无感） */
-  letter-spacing: 0.012em;
+  /* 中文正文统一加字距，避免密排发闷 */
+  letter-spacing: 0.03em;
 }
 
 ::selection { background: rgba(94, 234, 212, 0.25); }
@@ -117,7 +117,7 @@ body {
 .dot-pulse { animation: pulseDot 1.4s ease-in-out infinite; }
 
 /* ---------- Markdown 排版 ---------- */
-.prose-fin { line-height: 1.88; font-size: 15.5px; letter-spacing: 0.018em; }
+.prose-fin { line-height: 1.88; font-size: 15.5px; letter-spacing: 0.03em; }
 .prose-fin > *:first-child { margin-top: 0 !important; }
 .prose-fin > *:last-child { margin-bottom: 0 !important; }
 

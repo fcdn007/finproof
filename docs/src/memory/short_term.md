@@ -1,7 +1,7 @@
 # short_term.py 分析报告
 
 > 面向：需要理解「多轮对话为什么没有把历史全塞进 prompt」「窗口怎么挤出旧轮次、挤出后什么时候折叠成摘要」「每条消息的 `msg-NNN` 编号从哪来、怎么回溯原话」的开发者，以及要排查「追问丢上下文」「摘要越写越短」「摘要里提到的原文找不到」的人。
-> 覆盖：`src/finproof/memory/short_term.py`（325 行），即分级记忆的短期窗口层：估算、写入、双约束淘汰、批量折叠、编号回溯、渲染、落盘。
+> 覆盖：`finproof/memory/short_term.py`（325 行），即分级记忆的短期窗口层：估算、写入、双约束淘汰、批量折叠、编号回溯、渲染、落盘。
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -31,7 +31,7 @@ add(role, text)                                       estimate_tokens(26–36)
 ## 1. 模块职责
 
 - **是什么**：短期记忆容器。按「条数上限 + token 预算」维护 FIFO 窗口，把挤出的轮次**攒批**折叠成滚动摘要，同时保留全部原文归档（`_archive`）与编号索引，供对话记忆渲染和 `memory msg` 回溯；负责该容器的 JSON 往返与旧存档兼容。
-- **不是什么**：不做长期存储与检索（`src/finproof/memory/long_term.py`）；不决定摘要用哪个模型、也不写摘要 prompt（LLM 摘要器由 `src/finproof/memory/manager.py:97` `_summarize` 注入）；不拼最终 prompt（外层「【对话记忆】」与长期记忆由 `MemoryManager.build_context` 加）；不做精确 token 计数。本模块**不 import 任何项目内模块**，可脱离项目单独测试。
+- **不是什么**：不做长期存储与检索（`finproof/memory/long_term.py`）；不决定摘要用哪个模型、也不写摘要 prompt（LLM 摘要器由 `finproof/memory/manager.py:97` `_summarize` 注入）；不拼最终 prompt（外层「【对话记忆】」与长期记忆由 `MemoryManager.build_context` 加）；不做精确 token 计数。本模块**不 import 任何项目内模块**，可脱离项目单独测试。
 
 | 符号 | 行号 | 类型 | 职责 |
 |---|---|---|---|
@@ -59,15 +59,15 @@ add(role, text)                                       estimate_tokens(26–36)
 ### 2.1 `estimate_tokens(text: str) -> int`（26–36）
 
 - **作用**：为预算控制提供廉价估算，误差容忍度高（文档字符串明确 10% 误差无影响，精确计数由模型服务端做）。
-- `src/finproof/memory/short_term.py:32–33` 空串返回 `0`（唯一 0 出口）。
-- `src/finproof/memory/short_term.py:34–35` `cjk = len(_CJK.findall(text))`、`other = len(text) - cjk`：只有汉字算高密度部分，标点/空格/英文/数字全归 `other` 按 4 字符/token 计。
-- `src/finproof/memory/short_term.py:36` `return max(1, int(cjk / 1.5 + other / 4))`：`1.5` = 一 token 约 1.5 汉字，`int()` 向下取整，`max(1, …)` 保证非空文本至少 1 token。
+- `finproof/memory/short_term.py:32–33` 空串返回 `0`（唯一 0 出口）。
+- `finproof/memory/short_term.py:34–35` `cjk = len(_CJK.findall(text))`、`other = len(text) - cjk`：只有汉字算高密度部分，标点/空格/英文/数字全归 `other` 按 4 字符/token 计。
+- `finproof/memory/short_term.py:36` `return max(1, int(cjk / 1.5 + other / 4))`：`1.5` = 一 token 约 1.5 汉字，`int()` 向下取整，`max(1, …)` 保证非空文本至少 1 token。
 
 ### 2.2 `Turn`（40–70）
 
 - 字段：`role: str`（43）、`text: str`（44）、`ts: float = time.time()`（45）、`tokens: int = 0`（46）、**`msg_id: str = ""`（47）**。
-- `src/finproof/memory/short_term.py:49–51` `__post_init__` 只在 `tokens` 为假值时估算，**显式传入 tokens 会保留**（反序列化靠它恢复旧计数）。
-- `src/finproof/memory/short_term.py:53–60` `to_dict` 输出五个键，`msg_id` 在 `55` 行；`63–70` `from_dict` 全字段 `.get` 带默认：`role` 缺省 `"user"`、`ts` 缺省当前时间、`tokens` 缺省 0、`msg_id` 缺省空串；`ts=0` 会被当假值替换成当前时间。
+- `finproof/memory/short_term.py:49–51` `__post_init__` 只在 `tokens` 为假值时估算，**显式传入 tokens 会保留**（反序列化靠它恢复旧计数）。
+- `finproof/memory/short_term.py:53–60` `to_dict` 输出五个键，`msg_id` 在 `55` 行；`63–70` `from_dict` 全字段 `.get` 带默认：`role` 缺省 `"user"`、`ts` 缺省当前时间、`tokens` 缺省 0、`msg_id` 缺省空串；`ts=0` 会被当假值替换成当前时间。
 - 空 `msg_id` 不会长期存在：`ShortTermMemory.from_dict` 载入旧存档时按归档位置补发编号（`274–276`），保证「编号 ↔ 原文」一一对应。
 
 ### 2.3 `ShortTermMemory(max_turns=8, max_tokens=1500, summarizer=None, fold_batch=2)`（73–308）
@@ -79,19 +79,19 @@ add(role, text)                                       estimate_tokens(26–36)
 | `summarizer` | `None` | 折叠函数 `(old_summary, evicted_turns) -> str`；`None` 时用抽取式摘要 |
 | `fold_batch` | `2` | 攒够多少条被挤出的消息才调一次摘要器（`80–84` 行说明，`107` 行保证 ≥1） |
 
-- `src/finproof/memory/short_term.py:94–97` 两上限 `< 1` 抛 `ValueError`（`max_turns 必须 >= 1` / `max_tokens 必须 >= 1`）；**不校验类型**，传 `"8"` 会在比较时抛 `TypeError`。
-- `src/finproof/memory/short_term.py:98–109` 状态：`_turns`（窗口，101）、**`_archive`（全部原文，102）**、`_summary`（103）、**`_pending`（已挤出、未满一批，104）**、**`_covered`（已折叠条数，105）**、`_next_index`（下一个编号，106）、`fold_batch`（107）、`evicted_count`（累计挤出条数，108）、**`last_fold_error`（最近一次折叠失败原因，109）**。
+- `finproof/memory/short_term.py:94–97` 两上限 `< 1` 抛 `ValueError`（`max_turns 必须 >= 1` / `max_tokens 必须 >= 1`）；**不校验类型**，传 `"8"` 会在比较时抛 `TypeError`。
+- `finproof/memory/short_term.py:98–109` 状态：`_turns`（窗口，101）、**`_archive`（全部原文，102）**、`_summary`（103）、**`_pending`（已挤出、未满一批，104）**、**`_covered`（已折叠条数，105）**、`_next_index`（下一个编号，106）、`fold_batch`（107）、`evicted_count`（累计挤出条数，108）、**`last_fold_error`（最近一次折叠失败原因，109）**。
 - **为什么有 `fold_batch`**：逐条折叠会让 8 轮对话触发 12 次 LLM 调用（实测），攒批后降到 2–4 次；`_pending` 就是「已挤出但还不想为它单独付一次摘要调用」的缓冲区。
 
 ### 2.4 `add(role, text) -> List[Turn]`（112–124）
 
 唯一写入口，一次调用做五件事：
 
-1. `src/finproof/memory/short_term.py:114–115` 空串静默忽略且不淘汰、不折叠、不占编号。
-2. `src/finproof/memory/short_term.py:116` 生成编号 `msg-{_next_index:03d}`（三位零填充，`msg-001` 起）；`117` 自增。编号**单调递增不回收**，持久化后继续沿用。
-3. `src/finproof/memory/short_term.py:118–119` 同一条 `Turn` 同时进窗口 `_turns` 与全量归档 `_archive`——归档是「回溯原文」的唯一数据源，窗口只是它的尾部切片。
-4. `src/finproof/memory/short_term.py:120` `evicted = self._evict()`。
-5. `src/finproof/memory/short_term.py:121–123` 有挤出才 `_pending.extend(evicted)` 并 `_flush_pending()`；`124` 返回本次被挤出的轮次（**注意返回的是「已挤出」，不等于「已折叠」**，没攒够一批时摘要还没变）。
+1. `finproof/memory/short_term.py:114–115` 空串静默忽略且不淘汰、不折叠、不占编号。
+2. `finproof/memory/short_term.py:116` 生成编号 `msg-{_next_index:03d}`（三位零填充，`msg-001` 起）；`117` 自增。编号**单调递增不回收**，持久化后继续沿用。
+3. `finproof/memory/short_term.py:118–119` 同一条 `Turn` 同时进窗口 `_turns` 与全量归档 `_archive`——归档是「回溯原文」的唯一数据源，窗口只是它的尾部切片。
+4. `finproof/memory/short_term.py:120` `evicted = self._evict()`。
+5. `finproof/memory/short_term.py:121–123` 有挤出才 `_pending.extend(evicted)` 并 `_flush_pending()`；`124` 返回本次被挤出的轮次（**注意返回的是「已挤出」，不等于「已折叠」**，没攒够一批时摘要还没变）。
 
 **`_flush_pending() -> None`（126–135）**：批量折叠的全部逻辑。
 
@@ -106,8 +106,8 @@ if self._pending and sum(t.tokens for t in self._pending) > self.max_tokens:  # 
     self._fold(batch)                             # 135
 ```
 
-- `src/finproof/memory/short_term.py:128–131` 正常路径：每攒够 `fold_batch` 条折叠一次，一次 `_fold` 覆盖多条。
-- `src/finproof/memory/short_term.py:132–135` 兜底路径：分批没攒够、但剩余待折叠的 token 已超过 `max_tokens`，立即整批折叠——否则待折叠原文会一直滞留、prompt 反而变长。
+- `finproof/memory/short_term.py:128–131` 正常路径：每攒够 `fold_batch` 条折叠一次，一次 `_fold` 覆盖多条。
+- `finproof/memory/short_term.py:132–135` 兜底路径：分批没攒够、但剩余待折叠的 token 已超过 `max_tokens`，立即整批折叠——否则待折叠原文会一直滞留、prompt 反而变长。
 - 待折叠的原文不会丢：它们在 `_archive` 里，且 `context_block` 会把 `_pending` 渲染成「【未折叠的早期对话】」（231–236）。
 
 **`_evict() -> List[Turn]`（137–145）**：
@@ -118,29 +118,29 @@ while len(self._turns) > 1 and (
 ):
 ```
 
-- `src/finproof/memory/short_term.py:140–142` 轮次超限**或** token 超预算都触发；`len > 1` 是「至少保留最后一条」的硬保护——超长单条不会清空窗口（代价是单条超预算时预算约束失效）。
-- `src/finproof/memory/short_term.py:143` `pop(0)` 严格 FIFO；`144` 每次累加 `evicted_count`，被 `pop` 的不会重复计数。
+- `finproof/memory/short_term.py:140–142` 轮次超限**或** token 超预算都触发；`len > 1` 是「至少保留最后一条」的硬保护——超长单条不会清空窗口（代价是单条超预算时预算约束失效）。
+- `finproof/memory/short_term.py:143` `pop(0)` 严格 FIFO；`144` 每次累加 `evicted_count`，被 `pop` 的不会重复计数。
 
 ### 2.5 `_fold(evicted: List[Turn]) -> None`（147–165）
 
-- `src/finproof/memory/short_term.py:148–151` docstring 明确「失败时保留上一版摘要，并记下 `last_fold_error` 供上层提示」。
-- `src/finproof/memory/short_term.py:153–159` 先取旧摘要，`summarizer` 非空时 `new = (self.summarizer(old, evicted) or "").strip()`；异常只记 `last_fold_error = f"{type(exc).__name__}: {exc}"`，不抛出。
-- `src/finproof/memory/short_term.py:160–163` `new` 为空（无摘要器 / 摘要器返回空 / 抛异常）时退回 `_extractive_summary(old, evicted)`；若此前没有异常记录，补记 `摘要为空，已退回抽取式摘要`。
-- `src/finproof/memory/short_term.py:164–165` 写回 `_summary`，并把 `_covered += len(evicted)`——**覆盖度是显式计数**，不再用「归档条数 − 窗口条数」推导；窗口外但仍在 `_pending` 的消息不计入 `covered`。
+- `finproof/memory/short_term.py:148–151` docstring 明确「失败时保留上一版摘要，并记下 `last_fold_error` 供上层提示」。
+- `finproof/memory/short_term.py:153–159` 先取旧摘要，`summarizer` 非空时 `new = (self.summarizer(old, evicted) or "").strip()`；异常只记 `last_fold_error = f"{type(exc).__name__}: {exc}"`，不抛出。
+- `finproof/memory/short_term.py:160–163` `new` 为空（无摘要器 / 摘要器返回空 / 抛异常）时退回 `_extractive_summary(old, evicted)`；若此前没有异常记录，补记 `摘要为空，已退回抽取式摘要`。
+- `finproof/memory/short_term.py:164–165` 写回 `_summary`，并把 `_covered += len(evicted)`——**覆盖度是显式计数**，不再用「归档条数 − 窗口条数」推导；窗口外但仍在 `_pending` 的消息不计入 `covered`。
 - 行为差异：旧版 `except Exception: pass` 后可能用空摘要覆盖旧摘要且无任何痕迹；现在最坏情况是「旧摘要 + 抽取式片段」，`last_fold_error` 让上层（如 CLI/日志）能发现摘要降级。
 
 ### 2.6 读取面（168–240）
 
-- `src/finproof/memory/short_term.py:168–170` `used_tokens` 每次 `sum(...)` 无缓存，`_evict` 每轮都读 → 最坏 O(n²)，n 被 `max_turns` 卡住故可忽略。
-- `src/finproof/memory/short_term.py:176–179` `archive` 返回**列表拷贝**（`list(self._archive)`，按写入顺序），但元素是原 `Turn` 对象，改 `turn.text` 会影响渲染与落盘。
-- `src/finproof/memory/short_term.py:181–184` `pending` 同上返回拷贝：已挤出、未攒够一批的消息。
-- `src/finproof/memory/short_term.py:186–189` `covered` 返回显式计数 `_covered`；`285–288` 载入时若存档带 `covered` 就恢复并夹到 `[0, len(archive)]`。
-- `src/finproof/memory/short_term.py:191–194` `source_ids(limit=0)`：`upto = covered if not limit else min(limit, covered)`，返回归档前缀里非空 `msg_id`。这是摘要「覆盖到哪」与「能回溯哪些编号」的唯一依据。
-- `src/finproof/memory/short_term.py:196–201` `get_message(msg_id)`：线性扫描 `_archive`，命中返回 `Turn`，否则 `None`（`MemoryManager.get_message` 在 `manager.py:238–243` 把它转成 dict）。
-- `src/finproof/memory/short_term.py:203–204` `last(n)`：`_archive[-n:] if n else []`；`n=0` 返回空列表，与 `recent(0)` 返回全窗口的语义**相反**。
-- `src/finproof/memory/short_term.py:206–207` `recent(n)`：`n` 为假值（`None`/`0`）返回窗口拷贝，否则 `[-n:]`。
-- `src/finproof/memory/short_term.py:209–219` `render(max_chars=0)`：逐条 `[{msg_id}] 用户/助手：{text}`（`217` 行拼编号）；`213` 非 `user` 角色一律标「助手」；`215–216` `max_chars` 只截显示、不改 `tokens`。
-- `src/finproof/memory/short_term.py:221–240` `context_block()` 最多四段，`\n\n` 连接，全空返回 `""`：
+- `finproof/memory/short_term.py:168–170` `used_tokens` 每次 `sum(...)` 无缓存，`_evict` 每轮都读 → 最坏 O(n²)，n 被 `max_turns` 卡住故可忽略。
+- `finproof/memory/short_term.py:176–179` `archive` 返回**列表拷贝**（`list(self._archive)`，按写入顺序），但元素是原 `Turn` 对象，改 `turn.text` 会影响渲染与落盘。
+- `finproof/memory/short_term.py:181–184` `pending` 同上返回拷贝：已挤出、未攒够一批的消息。
+- `finproof/memory/short_term.py:186–189` `covered` 返回显式计数 `_covered`；`285–288` 载入时若存档带 `covered` 就恢复并夹到 `[0, len(archive)]`。
+- `finproof/memory/short_term.py:191–194` `source_ids(limit=0)`：`upto = covered if not limit else min(limit, covered)`，返回归档前缀里非空 `msg_id`。这是摘要「覆盖到哪」与「能回溯哪些编号」的唯一依据。
+- `finproof/memory/short_term.py:196–201` `get_message(msg_id)`：线性扫描 `_archive`，命中返回 `Turn`，否则 `None`（`MemoryManager.get_message` 在 `manager.py:238–243` 把它转成 dict）。
+- `finproof/memory/short_term.py:203–204` `last(n)`：`_archive[-n:] if n else []`；`n=0` 返回空列表，与 `recent(0)` 返回全窗口的语义**相反**。
+- `finproof/memory/short_term.py:206–207` `recent(n)`：`n` 为假值（`None`/`0`）返回窗口拷贝，否则 `[-n:]`。
+- `finproof/memory/short_term.py:209–219` `render(max_chars=0)`：逐条 `[{msg_id}] 用户/助手：{text}`（`217` 行拼编号）；`213` 非 `user` 角色一律标「助手」；`215–216` `max_chars` 只截显示、不改 `tokens`。
+- `finproof/memory/short_term.py:221–240` `context_block()` 最多四段，`\n\n` 连接，全空返回 `""`：
   - `【早期会话摘要】{summary}`（224–225）；
   - `【原文编号】` + 前 12 个编号（`、` 连接），超过 12 个追加 ` 等 N 条`，末尾固定 `（可用编号回溯原话）`（226–230）；
   - `【未折叠的早期对话】` + 每条 `[{msg_id}] 用户/助手：{text[:240]}`（231–236）；
@@ -148,8 +148,8 @@ while len(self._turns) > 1 and (
 
 ### 2.7 持久化（243–308）
 
-- `src/finproof/memory/short_term.py:243–254` `to_dict` 输出**九个键**：`max_turns`(245)、`max_tokens`(246)、`summary`(247)、**`covered`(248)**、**`pending_ids`(249)**、`evicted_count`(250)、**`next_index`(251)**、**`archive`(252，全量原文)**、**`window_ids`(253，窗口内编号)**。`summarizer` 不序列化（`manager.session` 每次重新绑定）。
-- `src/finproof/memory/short_term.py:256–292` `from_dict` 的兼容逻辑：
+- `finproof/memory/short_term.py:243–254` `to_dict` 输出**九个键**：`max_turns`(245)、`max_tokens`(246)、`summary`(247)、**`covered`(248)**、**`pending_ids`(249)**、`evicted_count`(250)、**`next_index`(251)**、**`archive`(252，全量原文)**、**`window_ids`(253，窗口内编号)**。`summarizer` 不序列化（`manager.session` 每次重新绑定）。
+- `finproof/memory/short_term.py:256–292` `from_dict` 的兼容逻辑：
   - `258–262` 重建实例，`fold_batch` 缺省回落 2；`263–264` 恢复摘要与 `evicted_count`。
   - `265–271` **旧存档兼容**：没有 `archive` 键时退回读 `turns`，并把它的 `msg_id` 当作 `window_ids`；有 `archive` 时读 `window_ids`。
   - `272` 重建归档；`274–276` 给缺编号的旧消息按位置补发 `msg-{index:03d}`。
@@ -157,29 +157,29 @@ while len(self._turns) > 1 and (
   - `282–284` `_next_index = max(存档值, len(archive)+1)`，防止旧存档编号冲突。
   - `285–288` 有 `covered` 键：恢复覆盖度（夹到归档长度）与 `pending_ids`。
   - `289–291` **旧存档兼容**：没有 `covered` 键时把窗口外全部视为已折叠，`_covered = max(0, len(archive) - len(window))`；这样旧存档不会把已折叠内容重复显示成「未折叠」。
-- `src/finproof/memory/short_term.py:294–299` `save` 自建父目录、`ensure_ascii=False, indent=2`；**非原子写**，中断留半截 JSON。`301–308` `load` 文件不存在返回 `cls()`，**JSON 损坏直接抛异常**。
+- `finproof/memory/short_term.py:294–299` `save` 自建父目录、`ensure_ascii=False, indent=2`；**非原子写**，中断留半截 JSON。`301–308` `load` 文件不存在返回 `cls()`，**JSON 损坏直接抛异常**。
 
 ### 2.8 `_extractive_summary(old_summary, evicted) -> str`（311–325）
 
-- `src/finproof/memory/short_term.py:314–315` 旧摘要原样作为第一段，保证滚动性与「失败不丢旧摘要」。
-- `src/finproof/memory/short_term.py:318–319` 用户消息 → `问{text[:60]}`（换行先替换成空格）。
-- `src/finproof/memory/short_term.py:321–323` 助手消息 → 正则 `[^。；\n]{0,20}\d[^。；\n]{0,20}` 抓含数字片段取前 2 条（`答` 前缀），无数字则 `text[:80]`——这是摘要能留下「577.96 亿」这类数字的原因。
-- `src/finproof/memory/short_term.py:324–325` `；` 连接，超 800 字符时 `merged[-800:]` **只保留尾部**，最早的历史先被切掉。
+- `finproof/memory/short_term.py:314–315` 旧摘要原样作为第一段，保证滚动性与「失败不丢旧摘要」。
+- `finproof/memory/short_term.py:318–319` 用户消息 → `问{text[:60]}`（换行先替换成空格）。
+- `finproof/memory/short_term.py:321–323` 助手消息 → 正则 `[^。；\n]{0,20}\d[^。；\n]{0,20}` 抓含数字片段取前 2 条（`答` 前缀），无数字则 `text[:80]`——这是摘要能留下「577.96 亿」这类数字的原因。
+- `finproof/memory/short_term.py:324–325` `；` 连接，超 800 字符时 `merged[-800:]` **只保留尾部**，最早的历史先被切掉。
 
 ## 3. 数据流
 
-一轮问答会连续调两次 `add`（`src/finproof/memory/manager.py:187–188`），是否触发 LLM 摘要取决于 `_pending` 是否攒够一批：
+一轮问答会连续调两次 `add`（`finproof/memory/manager.py:187–188`），是否触发 LLM 摘要取决于 `_pending` 是否攒够一批：
 
 ```
-record_turn(session, q, a)                        (src/finproof/memory/manager.py:178)
+record_turn(session, q, a)                        (finproof/memory/manager.py:178)
   ├─ add("user", q)      → Turn(msg-0NN) → _evict → _pending；够 fold_batch 条才 _fold
   └─ add("assistant", a) → 同上（第二次淘汰/折叠）
         ▼
    _turns ≤ max_turns 条、总 tokens ≤ max_tokens（至少留 1 条）；_archive 保留全量原文
         ▼
-   session.save(sessions/<id>.json)               (src/finproof/memory/manager.py:216)
+   session.save(sessions/<id>.json)               (finproof/memory/manager.py:216)
         ▼
-   下一轮 build_context → session.context_block()  (src/finproof/memory/manager.py:133)
+   下一轮 build_context → session.context_block()  (finproof/memory/manager.py:133)
 ```
 
 `max_turns=8` 是消息条数，一轮占 2 条 → 窗口内实际约 4 轮。折叠是「按批」而不是「按轮」：`fold_batch=2` 时通常每挤出 2 条才付一次摘要调用；示例中的 8 轮对话实测从逐条折叠的 12 次降到 2–4 次。
@@ -188,7 +188,7 @@ record_turn(session, q, a)                        (src/finproof/memory/manager.p
 
 | 类别 | 内容 |
 |---|---|
-| 第三方库 | 无（刻意不引入 tiktoken，注释见 `src/finproof/memory/short_term.py:26–27`） |
+| 第三方库 | 无（刻意不引入 tiktoken，注释见 `finproof/memory/short_term.py:26–27`） |
 | 标准库 | `json`(17)、`re`(18)、`time`(19)、`dataclasses`(20)、`typing`(21)；`from __future__ import annotations`(15)；`pathlib.Path` 在 `save`/`load` 内延迟导入（295、303） |
 | 项目内模块 | 无（叶子模块，不 import `*`） |
 | 环境变量 | 无 |
@@ -197,12 +197,12 @@ record_turn(session, q, a)                        (src/finproof/memory/manager.p
 
 ## 5. 调用关系
 
-- `src/finproof/memory/__init__.py:21` 重新导出 `ShortTermMemory, Turn, estimate_tokens`（`__all__` 37–39）。
-- `src/finproof/memory/manager.py:20` import；`80` `ShortTermMemory.load`；`82–84` 覆写 `max_turns`/`max_tokens`/**`fold_batch = summary_batch`**；`85` 绑定摘要器；`133` `context_block()`；`156` `recent()`；`165–168` `evicted_count`/`summary`；`187–188` `add`；`216` `save`；`277` `close()` 内再 `save`。
-- `src/finproof/memory/manager.py:238–243` 的 `get_message` 只是本类 `get_message` 的薄封装（转 dict）。
-- `src/finproof/qa/processor.py:590` 起的多轮链路只与 `MemoryManager` 交互，**不直接 import 本模块**。
-- `src/finproof/cli.py:383–399` 的 `memory show` 读取 `archive`/`recent()`/`covered`/`summary`/`source_ids()`；`src/finproof/cli.py:413` 的 `memory msg` 经 `MemoryManager.get_message` 回溯单条原文。
-- 它调用谁：仅标准库与注入的 `summarizer` 回调（实际为 `src/finproof/memory/manager.py:97` `MemoryManager._summarize`）。
+- `finproof/memory/__init__.py:21` 重新导出 `ShortTermMemory, Turn, estimate_tokens`（`__all__` 37–39）。
+- `finproof/memory/manager.py:20` import；`80` `ShortTermMemory.load`；`82–84` 覆写 `max_turns`/`max_tokens`/**`fold_batch = summary_batch`**；`85` 绑定摘要器；`133` `context_block()`；`156` `recent()`；`165–168` `evicted_count`/`summary`；`187–188` `add`；`216` `save`；`277` `close()` 内再 `save`。
+- `finproof/memory/manager.py:238–243` 的 `get_message` 只是本类 `get_message` 的薄封装（转 dict）。
+- `finproof/qa/processor.py:590` 起的多轮链路只与 `MemoryManager` 交互，**不直接 import 本模块**。
+- `finproof/cli.py:383–399` 的 `memory show` 读取 `archive`/`recent()`/`covered`/`summary`/`source_ids()`；`finproof/cli.py:413` 的 `memory msg` 经 `MemoryManager.get_message` 回溯单条原文。
+- 它调用谁：仅标准库与注入的 `summarizer` 回调（实际为 `finproof/memory/manager.py:97` `MemoryManager._summarize`）。
 
 ## 6. 注意事项 / 坑
 
@@ -214,7 +214,7 @@ record_turn(session, q, a)                        (src/finproof/memory/manager.p
 6. **摘要只保留尾部 800 字**：长会话里最早的公司/期间先被砍掉，`evicted_count` 仍增长，看起来「都记住了」其实没有。
 7. **`add` 的返回值是「已挤出」不是「已折叠」**：没攒够一批时摘要没变，只会在 `context_block` 的【未折叠的早期对话】里出现；不要用返回值判断摘要是否更新。
 8. **`render` 把非 user 一律标「助手」**，`system`/`tool` 消息会误标。
-9. **FTS5 虚拟表不能 `ALTER`，所以长期层用旁表存 `msg_id`**：本模块负责发号与归档，`src/finproof/memory/long_term.py` 的 SQLite 后端用 `memory_ids(rowid, msg_id)` 旁表按 rowid 记录编号，检索时 JOIN 回填；ES 侧则直接在 mapping 里加 `msg_id: keyword`。改编号格式（如 `msg-1` 改 `msg-0001`）会同时影响归档回溯与长期检索。
+9. **FTS5 虚拟表不能 `ALTER`，所以长期层用旁表存 `msg_id`**：本模块负责发号与归档，`finproof/memory/long_term.py` 的 SQLite 后端用 `memory_ids(rowid, msg_id)` 旁表按 rowid 记录编号，检索时 JOIN 回填；ES 侧则直接在 mapping 里加 `msg_id: keyword`。改编号格式（如 `msg-1` 改 `msg-0001`）会同时影响归档回溯与长期检索。
 10. **旧存档兼容逻辑**：`from_dict`（265–291）在没有 `archive` 时退回 `turns`，在没有 `covered` 时把窗口外全部当已折叠、并按位置补发编号——升级后旧会话不会报错，但旧存档里「窗口外但未折叠」的信息无法恢复（升级前就没有这个概念）。
 11. **`from_dict` 不恢复 `summarizer`**；`load` 遇损坏 JSON 抛异常，`manager.session` 未捕获，会让整轮问答失败。另：`save` 非原子（294–299），进程被杀可能留半截 JSON。
 12. **无锁**：实例可变，多线程共享同一 session 会串写。

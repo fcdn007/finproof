@@ -98,7 +98,7 @@ def build_eval_set(
             pools[path.stem] = items
 
     if not pools:
-        raise RuntimeError("所有分块都没有 generated_questions，请先运行 main.py doc2query")
+        raise RuntimeError("所有分块都没有 generated_questions，请先运行 finproof doc2query")
 
     total = sum(len(v) for v in pools.values())
     if sample and sample < total:

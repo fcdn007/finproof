@@ -1,6 +1,6 @@
 """把同步的 RAG/Agent 内核桥接成 async 事件流。
 
-内核（`src/`）全是同步阻塞代码（requests / dashscope / openai SDK），
+内核（`finproof/`）全是同步阻塞代码（requests / dashscope / openai SDK），
 直接在事件循环里跑会卡住所有请求，因此统一丢到工作线程，用 `asyncio.Queue`
 回传；队列读超时就发一个心跳，避免长任务（如 answer_question 75s）被代理断开。
 """

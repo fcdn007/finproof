@@ -1,7 +1,7 @@
 # tracing.py 分析报告
 
 > 面向：要把本地评测结果同步到 LangSmith、或要排查「为什么加了 `--langsmith` 却什么都没上传」的开发者。
-> 覆盖：`src/finproof/evaluation/tracing.py`（193 行）
+> 覆盖：`finproof/evaluation/tracing.py`（193 行）
 > 最后更新：2026-11-30
 
 ## 0. 一句话定位
@@ -125,24 +125,24 @@ EvalRunner.run() → report {
 | `LANGSMITH_API_KEY` | 非空即满足条件 1；`Client()` 用它鉴权 |
 | `LANGCHAIN_TRACING_V2` | 必须为 `"true"`（不区分大小写）才满足条件 2 |
 
-**注意 `.env` 不会被本模块加载**：`tracing.py` 只调 `os.getenv`，没有 `load_dotenv`。若本次进程里跑过 hybrid，`VectorRetriever._set_up_llm` 会 `load_dotenv()`（`src/finproof/retrieval/hybrid.py:159`），`.env` 才间接生效；只跑 `bm25` 时必须在 shell 里显式 `export`。
+**注意 `.env` 不会被本模块加载**：`tracing.py` 只调 `os.getenv`，没有 `load_dotenv`。若本次进程里跑过 hybrid，`VectorRetriever._set_up_llm` 会 `load_dotenv()`（`finproof/retrieval/hybrid.py:159`），`.env` 才间接生效；只跑 `bm25` 时必须在 shell 里显式 `export`。
 
-CLI 入口：`--langsmith` 标志（`src/finproof/cli.py:499`），在报告落盘之后调用（`:523–524`）；`push_eval_report` 内部的 `_client()` / `create_dataset` 异常没有兜底，会直接抛到 CLI。
+CLI 入口：`--langsmith` 标志（`finproof/cli.py:499`），在报告落盘之后调用（`:523–524`）；`push_eval_report` 内部的 `_client()` / `create_dataset` 异常没有兜底，会直接抛到 CLI。
 
 ## 5. 调用关系
 
 | 调用方 | 位置 | 说明 |
 |---|---|---|
-| CLI `eval run` | `src/finproof/cli.py:502` | 与 `EvalRunner` 一起延迟 import |
-| CLI `eval run` | `src/finproof/cli.py:523–524` | `if langsmith: push_eval_report(report)` |
-| 包导出 | `src/finproof/evaluation/__init__.py:13` | 导出 `langsmith_enabled` / `push_eval_report` |
+| CLI `eval run` | `finproof/cli.py:502` | 与 `EvalRunner` 一起延迟 import |
+| CLI `eval run` | `finproof/cli.py:523–524` | `if langsmith: push_eval_report(report)` |
+| 包导出 | `finproof/evaluation/__init__.py:13` | 导出 `langsmith_enabled` / `push_eval_report` |
 | 外部调用 | `push_eval_report(report, force=True)` | 只配 key、没开 `LANGCHAIN_TRACING_V2` 时强制上传；CLI 未暴露该参数 |
 
 `langsmith_enabled()` 目前没有内部调用方（`push_eval_report` 直接用），导出它是给外部脚本做前置判断用。
 
 ## 6. 注意事项 / 坑
 
-1. **`--force-upload` 不存在**：docstring `:10` 说「只配 key 时用 `--force-upload` 也能传」，但 `src/finproof/cli.py` 里没有这个选项，`push_eval_report` 的 `force` 参数也没被 CLI 透传。当前 CLI 只能靠两个环境变量都满足才会上传。
+1. **`--force-upload` 不存在**：docstring `:10` 说「只配 key 时用 `--force-upload` 也能传」，但 `finproof/cli.py` 里没有这个选项，`push_eval_report` 的 `force` 参数也没被 CLI 透传。当前 CLI 只能靠两个环境变量都满足才会上传。
 2. **只创建 dataset，不创建 experiment**：没有 `client.create_run` / `evaluate`，LangSmith 面板上看到的是「一堆 example」，**没有每个配置的指标曲线 / 对比实验**。指标只打到本地控制台（`:76`）和本地 `.md`。
 3. **上传内容比 docstring 少**：inputs 只有 `question`（无 `company`），outputs 只有 `gold_sha1` / `gold_page`（无 `retrieved` / `rank`）。想在云端复算 Hit@k 需要自己扩展 `create_example`。
 4. ~~重复推送会产生重复 example~~ **已修复**：实测同一天连推两次把数据集撑到 80 条（40 唯一问题 ×2），现已改为推送前按 `question` 去重；再推一次打印「新增 0 条，已存在跳过 40 条」。已把历史重复的 40 条用 `delete_examples(..., hard_delete=True)` 清掉。
@@ -158,7 +158,7 @@ CLI 入口：`--langsmith` 标志（`src/finproof/cli.py:499`），在报告落�
 export LANGSMITH_API_KEY="lsv2_pt_..."
 export LANGCHAIN_TRACING_V2=true
 
-python main.py eval run --eval-set data/stock_data/evaluation/eval_set_40.json \
+finproof eval run --eval-set data/stock_data/evaluation/eval_set_40.json \
   --config bm25 --top-k 10 --langsmith
 # [langsmith] 数据集 finproof-retrieval-eval-2026-11-30 已创建；配置 bm25 指标：{...}
 # [langsmith] 数据集名：finproof-retrieval-eval-2026-11-30（数据集 id=...）
@@ -193,6 +193,6 @@ push_experiment(items, config_name="bm25", top_k=10)   # items 来自 load_eval_
 - 数据集不存在时按 `items` 现建；已存在则复用（不会重复写 example）。
 - `target()` 调 `EvalRunner._retrieve(config_name, company, question)`；样本缺 `company` 时退回到库内唯一公司名（`:118–121`）。
 - 实验名形如 `finproof-retrieval-<config>-<mmdd-HHMM>-<hash>`，附 `metadata={"config", "top_k"}`，便于在仪表板按 config 分组。
-- CLI 入口：`main.py eval run … --ls-experiment`，对每个 `--config` 各建一个实验。
+- CLI 入口：`finproof eval run … --ls-experiment`，对每个 `--config` 各建一个实验。
 
 对应的仪表板建法：**Datasets → Feedback score → hit@1 / hit@5 / mrr**（不要选 Tracing 源：本项目没有 agent environment，也没有打点 runs）。

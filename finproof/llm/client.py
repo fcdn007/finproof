@@ -1,6 +1,6 @@
 """dashscope 调用与 LLM 文本解析的公共工具。
 
-`extract_json_object` 原先只在 `src/reranking.py` 内部使用；Doc2Query、健康度检查、
+`extract_json_object` 原先只在 `finproof/retrieval/reranking.py` 内部使用；Doc2Query、健康度检查、
 对话知识沉淀都要做「剥掉 ```json 围栏 → 括号配对 → 只解析配平片段」这一套，
 因此集中到这里，避免每个新模块各写一份。
 
@@ -29,7 +29,7 @@ def ensure_env() -> None:
 
     各模块历史上都是在自己的构造函数里 `load_dotenv()`，裸脚本/新增入口一旦漏调，
     `chat()` 就会报「未配置 DASHSCOPE_API_KEY」。这里在真正调用前兜一次，
-    与 `src/finproof/llm/api.py`、`src/finproof/retrieval/hybrid.py` 的做法一致。
+    与 `finproof/llm/api.py`、`finproof/retrieval/hybrid.py` 的做法一致。
     """
     global _ENV_LOADED
     if _ENV_LOADED:

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { clearSession, getStoredUser } from "@/lib/auth";
 import { streamChat } from "@/lib/sse";
 import type { AssistantTurn, Mode, Reference, ToolItem, TraceItem } from "@/lib/types";
 import { Answer } from "./Answer";
@@ -25,6 +26,7 @@ export function Chat() {
   const [sessionId, setSessionId] = useState("web");
   const [maxTurns, setMaxTurns] = useState(8);
   const [healthy, setHealthy] = useState<boolean | null>(null);
+  const [user] = useState(() => getStoredUser());
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -148,6 +150,20 @@ export function Chat() {
               />
               {healthy === null ? "连接中" : healthy ? "API 正常" : "API 不可用"}
             </div>
+            {user && (
+              <div className="hidden items-center gap-2 sm:flex">
+                <span className="rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-[11px] text-slate-300">
+                  {user.full_name || user.email}
+                  {user.role === "admin" && <span className="ml-1 text-teal-300">· 管理员</span>}
+                </span>
+                <button
+                  onClick={() => { clearSession(); window.location.reload(); }}
+                  className="rounded-lg border border-white/10 px-2 py-1 text-[11px] text-slate-500 transition hover:border-rose-400/40 hover:text-rose-300"
+                >
+                  退出
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </header>

@@ -2,16 +2,16 @@
 
 参考 `reference/CASE-知识库处理/1-知识库问题生成与检索优化-BM25.py`，做了三处必要改写：
 
-1. **不引入 jieba**：分词统一用项目自带的 `src/tokenization.py::tokenize_for_bm25`，
+1. **不引入 jieba**：分词统一用项目自带的 `finproof/indexing/tokenization.py::tokenize_for_bm25`，
    否则新索引与既有 BM25 库的切词方式不一致，检索分数不可比。
 2. **不做「独立的问题索引」**：参考实现把每个问题当成一篇独立文档建 BM25
-   （文档数 = chunk 数 × 问题数），而 `src/finproof/retrieval.py` 用**同一下标**取
+   （文档数 = chunk 数 × 问题数），而 `finproof/retrieval/hybrid.py` 用**同一下标**取
    `chunks[index]`，索引文档数一旦不等于 chunk 数就会 `IndexError`。
    这里改成把「原文 + 生成的问题」拼进同一个文档，索引与 chunk 严格 1:1。
 3. **可断点续跑**：问题写回 `chunked_reports/*.json` 的 `generated_questions` 字段，
    已生成的 chunk 再次运行时会跳过，避免重复消耗配额。
 
-典型用法见 `main.py` 的 `doc2query` 命令。
+典型用法见 `finproof doc2query` 命令。
 """
 
 from __future__ import annotations

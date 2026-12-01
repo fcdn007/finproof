@@ -534,7 +534,7 @@ def eval_run(eval_set_path, config_names, top_k, with_rerank, langsmith, ls_expe
     else:
         candidates = sorted(DEFAULT_EVAL_DIR.glob("eval_set_*.json"))
         if not candidates:
-            raise click.ClickException("没有评测集，请先运行 `main.py eval build`")
+            raise click.ClickException("没有评测集，请先运行 `finproof eval build`")
         path = candidates[-1]
     items = load_eval_set(path)
     names = list(config_names) or ["bm25", "hybrid", "hybrid_doc2query"]

@@ -47,7 +47,7 @@ def needs_evidence(question: str) -> bool:
 
 
 class FinancialAgent:
-    """一次问答 = 一次规划循环。线程内无状态，可被 Streamlit 复用。"""
+    """一次问答 = 一次规划循环。线程内无状态，可被 CLI / Web API 复用。"""
 
     def __init__(
         self,

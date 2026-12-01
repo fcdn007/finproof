@@ -8,8 +8,9 @@ dependencies = [
     "uvicorn[standard]>=0.30",
     "pydantic>=2.9",
     "pydantic-settings>=2.5",
-    "python-multipart>=0.0.9",
+    "PyJWT==2.9.0",
+    "bcrypt==4.2.0",
 ]
 
-[tool.setuptools]
-packages = ["app"]
+[tool.setuptools.packages.find]
+include = ["app*"]
