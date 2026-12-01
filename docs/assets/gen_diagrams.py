@@ -126,7 +126,7 @@ def architecture():
     s += row_boxes(y + 22, h - 44, [
         ("登录门 AuthGate", "JWT 注册 / 登录", CYAN),
         ("对话页  /", "SSE 流式 · 轨迹 · 引用", CYAN),
-        ("知识库页  /kb", "统计 · 方法库 · 评估报告", CYAN),
+        ("知识库页  /kb", "统计 · 方法库 · 评估 · 文件管理", CYAN),
         ("鉴权封装 lib/auth.ts", "Bearer 注入 · 401 自动登出", CYAN)])
     # arrow L1 -> L2
     s += arrow(W / 2, y + h + 6, W / 2, y + h + 42, MUT)
@@ -141,6 +141,7 @@ def architecture():
         ("用户管理", "/users（管理员）", VIOLET),
         ("对话流", "/chat/stream · SSE", VIOLET),
         ("知识库 / 评估", "/kb · /eval · REST", VIOLET),
+        ("KB 文件管理", "上传 / 替换 / 删除 · 重建", VIOLET),
         ("JWT 鉴权中间件", "会话隔离 用户ID::会话", VIOLET)], gap=12, tsize=17)
     s += arrow(W / 2, y2 + h2 + 6, W / 2, y2 + h2 + 42, MUT)
     s += txt(W / 2 + 14, y2 + h2 + 30, "函数调用（pip install -e . → import finproof）", 14, MUT)
